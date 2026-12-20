@@ -357,3 +357,19 @@ test('openAudioStream pide a googlevideo con &range= y el User-Agent del cliente
         if (savedProxy !== undefined) process.env.MUSIC_YOUTUBE_PROXY = savedProxy;
     }
 });
+
+test('pickAudioFormat elige el audio más liviano que llegue a la tasa objetivo', () => {
+    const { pickAudioFormat } = require('./youtubeMusic')._internal;
+    const f = (itag, mime, bitrate, video = false) => ({ itag, mime_type: mime, bitrate, has_audio: true, has_video: video });
+    const formats = [
+        f(251, 'audio/webm; codecs="opus"', 135000),
+        f(250, 'audio/webm; codecs="opus"', 70000),
+        f(249, 'audio/webm; codecs="opus"', 50000),
+        f(140, 'audio/mp4; codecs="mp4a.40.2"', 130000),
+        f(18, 'video/mp4', 500000, true),
+    ];
+    assert.equal(pickAudioFormat(formats, 64000).itag, 250);
+    assert.equal(pickAudioFormat(formats, 160000).itag, 251, 'si ninguno llega, el mejor');
+    assert.equal(pickAudioFormat(formats.filter((x) => x.itag === 140), 64000).itag, 140, 'sin WebM usa MP4');
+    assert.equal(pickAudioFormat([], 64000), null);
+});

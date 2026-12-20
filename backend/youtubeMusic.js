@@ -330,9 +330,34 @@ function cachedAudioUrl(videoId) {
     return entry;
 }
 
-// Formato de audio: Opus en WebM primero (cualquier Chromium lo reproduce,
-// incluida la fuente de navegador de OBS) y, si no hay, AAC en MP4.
+// Calidad del audio: el ancho de banda pasa dos veces (proxy -> servidor ->
+// navegador), así que no se usa el mejor formato (~160 kbps, 4-5 MB por
+// canción) sino el más liviano que llegue a esta tasa: Opus a ~70 kbps suena
+// bien para música de fondo y deja la canción en 1.5-2 MB. MUSIC_AUDIO_KBPS
+// lo cambia (por ejemplo 160 para la mejor calidad).
+function targetBitrate() {
+    const kbps = Number(process.env.MUSIC_AUDIO_KBPS);
+    return (Number.isFinite(kbps) && kbps > 0 ? kbps : 64) * 1000;
+}
+
+// De una lista de formatos solo de audio, el más liviano que llegue a la tasa
+// objetivo; si ninguno llega, el de mayor tasa. Opus en WebM primero
+// (cualquier Chromium lo reproduce, incluida la fuente de navegador de OBS) y,
+// si no hay, AAC en MP4.
+function pickAudioFormat(formats, target = targetBitrate()) {
+    const audioOnly = (formats || []).filter((f) => f && f.has_audio && !f.has_video && Number(f.bitrate) > 0);
+    for (const container of ['audio/webm', 'audio/mp4']) {
+        const list = audioOnly.filter((f) => String(f.mime_type || '').startsWith(container))
+            .sort((a, b) => Number(a.bitrate) - Number(b.bitrate));
+        if (!list.length) continue;
+        return list.find((f) => Number(f.bitrate) >= target) || list[list.length - 1];
+    }
+    return null;
+}
+
 function chooseAudioFormat(info) {
+    const picked = pickAudioFormat(info?.streaming_data?.adaptive_formats);
+    if (picked) return picked;
     for (const format of ['webm', 'mp4']) {
         try {
             return info.chooseFormat({ type: 'audio', quality: 'best', format });
@@ -552,5 +577,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat },
 };

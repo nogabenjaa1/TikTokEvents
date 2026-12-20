@@ -322,9 +322,20 @@ const isNetworkError = (message) => /fetch failed|timeout|ECONNRESET|ECONNREFUSE
 // Se busca en YouTube Music (resultados de canciones, mucho mejores) y, si
 // falla la red, se cambia de IP y se reintenta ahí mismo: caer a la búsqueda
 // de YouTube normal por un proxy lento trae videos que no son la canción.
-async function searchSong(query) {
+// Opciones:
+//   - exclude: videoIds que no sirven (ya probados).
+//   - videosOnly: solo videos de YouTube normal (versiones con letra, audio,
+//     subidas de fans: más fáciles de insertar que las del sello).
+//   - embeddableOnly: con YOUTUBE_API_KEY, solo videos que se pueden insertar
+//     en otra página (para el reproductor de YouTube del panel). Cuesta 1
+//     unidad de cuota por búsqueda. Sin clave no se filtra.
+async function searchSong(query, { exclude = [], videosOnly = false, embeddableOnly = false } = {}) {
+    const skip = new Set(exclude);
+    const candidates = [];
+    const add = (song) => { if (song && !skip.has(song.videoId) && !candidates.some((c) => c.videoId === song.videoId)) candidates.push(song); };
+    const wanted = embeddableOnly && dataApiKey() ? 8 : 1;
     let yt;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; !videosOnly && attempt < 2; attempt++) {
         const proxy = getProxy();
         try {
             yt = await getClient();
@@ -335,10 +346,10 @@ async function searchSong(query) {
         try {
             const music = await yt.music.search(query, { type: 'song' });
             for (const item of music?.songs?.contents || []) {
-                const song = fromMusicItem(item);
-                if (song) return song;
+                add(fromMusicItem(item));
+                if (candidates.length >= wanted) break;
             }
-            break; // sin resultados que sirvan: se prueba YouTube normal
+            break;
         } catch (err) {
             if (attempt === 0 && proxy && isNetworkError(err.message) && rotateProxy(proxy)) {
                 console.warn('[Música] Búsqueda en YouTube Music falló por red; probando con otra IP:', err.message);
@@ -349,18 +360,136 @@ async function searchSong(query) {
             break;
         }
     }
-    try {
-        yt = await getClient();
-        const results = await yt.search(query, { type: 'video' });
-        for (const video of results?.videos || []) {
-            const song = fromVideo(video);
-            if (song) return song;
+    if (candidates.length < wanted) {
+        try {
+            yt = await getClient();
+            const results = await yt.search(query, { type: 'video' });
+            for (const video of results?.videos || []) {
+                add(fromVideo(video));
+                if (candidates.length >= wanted * 2) break;
+            }
+        } catch (err) {
+            resetClient();
+            if (!candidates.length) {
+                // Sin YouTube por la vía de siempre: la API oficial, si hay clave.
+                if (dataApiKey()) {
+                    try {
+                        return await searchWithDataApi(query, skip);
+                    } catch (apiErr) {
+                        throw new MusicSearchError(`Búsqueda en YouTube falló: ${err.message}; API oficial: ${apiErr.message}`);
+                    }
+                }
+                throw new MusicSearchError(`Búsqueda en YouTube falló: ${err.message}`);
+            }
         }
-        return null;
-    } catch (err) {
-        resetClient();
-        throw new MusicSearchError(`Búsqueda en YouTube falló: ${err.message}`);
     }
+    if (!candidates.length) return null;
+    if (wanted === 1) return candidates[0];
+    return firstEmbeddable(candidates);
+}
+
+// De una lista ya ordenada, la primera que se pueda insertar según la API
+// oficial; si la API falla, la primera (mejor intentar que no sonar nada).
+async function firstEmbeddable(candidates) {
+    try {
+        const allowed = await embeddableIds(candidates.map((c) => c.videoId));
+        return candidates.find((c) => allowed.has(c.videoId)) || null;
+    } catch (err) {
+        console.warn('[Música] No se pudo consultar la API oficial de YouTube:', err.message);
+        return candidates[0];
+    }
+}
+
+// ── API oficial de YouTube (Data API v3) ────────────────────────────────
+// Respaldo de la búsqueda si youtubei.js falla. Es opcional: la cuota gratis
+// es de 10,000 unidades al día y cada búsqueda gasta ~101 (search.list 100 +
+// videos.list 1), o sea unas 100 búsquedas diarias para toda la plataforma;
+// por eso no va primero. YOUTUBE_API_KEY se saca de Google Cloud Console.
+const DATA_API = 'https://www.googleapis.com/youtube/v3';
+const dataApiKey = () => String(process.env.YOUTUBE_API_KEY || '').trim();
+
+// "PT4M13S" -> 253
+function isoDurationSeconds(iso) {
+    const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(String(iso || ''));
+    if (!m) return 0;
+    const [, d, h, min, sec] = m.map((v) => Number(v) || 0);
+    return d * 86400 + h * 3600 + min * 60 + sec;
+}
+
+async function dataApiGet(endpoint, params) {
+    const url = new URL(`${DATA_API}/${endpoint}`);
+    for (const [k, v] of Object.entries({ ...params, key: dataApiKey() })) url.searchParams.set(k, v);
+    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body?.error?.message || `HTTP ${res.status}`);
+    return body;
+}
+
+// Cuáles de estos videos se pueden insertar en otra página (1 unidad de cuota
+// por hasta 50 ids).
+async function embeddableIds(ids) {
+    if (!ids.length) return new Set();
+    const details = await dataApiGet('videos', { part: 'status', id: ids.slice(0, 50).join(',') });
+    return new Set((details.items || []).filter((v) => v.status?.embeddable !== false && v.status?.privacyStatus !== 'private').map((v) => v.id));
+}
+
+async function searchWithDataApi(query, skip = new Set()) {
+    const found = await dataApiGet('search', {
+        part: 'snippet', type: 'video', videoCategoryId: '10', videoEmbeddable: 'true', maxResults: '8', q: query,
+    });
+    const ids = (found.items || []).map((i) => i?.id?.videoId).filter((id) => id && !skip.has(id));
+    if (!ids.length) return null;
+    const details = await dataApiGet('videos', { part: 'snippet,contentDetails,status', id: ids.join(',') });
+    const byId = new Map((details.items || []).map((v) => [v.id, v]));
+    for (const id of ids) {
+        const v = byId.get(id);
+        const durationSec = isoDurationSeconds(v?.contentDetails?.duration);
+        if (!v || v.status?.embeddable === false || !isPlayableDuration(durationSec)) continue;
+        if (v.snippet?.liveBroadcastContent && v.snippet.liveBroadcastContent !== 'none') continue;
+        return {
+            videoId: id,
+            title: v.snippet?.title || 'Sin título',
+            artist: String(v.snippet?.channelTitle || '').replace(/\s*-\s*Topic$/, ''),
+            durationSec,
+            albumArt: v.snippet?.thumbnails?.default?.url || '',
+        };
+    }
+    return null;
+}
+
+// Canción para seguir sonando cuando la cola se vacía (reproducción
+// automática): la "radio" de YouTube Music a partir de la última que sonó,
+// saltando las que ya sonaron hace poco (`exclude`). null si no hay ninguna.
+async function relatedSong(videoId, exclude = [], { embeddableOnly = false } = {}) {
+    const skip = new Set([videoId, ...exclude]);
+    const checkEmbed = embeddableOnly && dataApiKey();
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const proxy = getProxy();
+        try {
+            const yt = await getClient();
+            const panel = await yt.music.getUpNext(videoId, true);
+            const songs = [];
+            for (const item of panel?.contents || []) {
+                const id = item?.video_id;
+                const durationSec = Number(item?.duration?.seconds) || 0;
+                if (!id || skip.has(id) || !isPlayableDuration(durationSec)) continue;
+                songs.push({
+                    videoId: id,
+                    title: textOf(item.title) || 'Sin título',
+                    artist: (item.artists || []).map((a) => a.name).filter(Boolean).join(', ') || textOf(item.author),
+                    durationSec,
+                    albumArt: smallestThumbnail(item.thumbnail),
+                });
+                if (!checkEmbed || songs.length >= 10) break;
+            }
+            if (!songs.length) return null;
+            return checkEmbed ? firstEmbeddable(songs) : songs[0];
+        } catch (err) {
+            if (attempt === 0 && proxy && isNetworkError(err.message) && rotateProxy(proxy)) continue;
+            throw new MusicSearchError(`No se pudo armar la reproducción automática: ${err.message}`);
+        }
+    }
+    return null;
 }
 
 // videoId -> entrada de audio: { url, mimeType, contentLength, at } si se baja
@@ -804,10 +933,11 @@ async function openAudioStream(videoId, rangeHeader) {
 module.exports = {
     MAX_SONG_SECONDS,
     searchSong,
+    relatedSong,
     resolveAudioUrl,
     openAudioStream,
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS, isIpFailure, isNetworkError, ytDlpFormatSelector, downloadWithYtDlp, AUDIO_DIR, configuredProxies },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS, isIpFailure, isNetworkError, ytDlpFormatSelector, downloadWithYtDlp, isoDurationSeconds, searchWithDataApi, embeddableIds, AUDIO_DIR, configuredProxies },
 };

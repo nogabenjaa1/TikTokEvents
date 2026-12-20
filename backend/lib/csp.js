@@ -20,6 +20,8 @@ const SCRIPT_HOSTS = [
     'https://fundingchoicesmessages.google.com', 'https://www.google.com', 'https://www.gstatic.com',
     'https://beastscarnival.com',
     'https://js.stripe.com',
+    // Reproductor de la música de !play (IFrame API de YouTube, ver YouTubePlayer.jsx).
+    'https://www.youtube.com', 'https://s.ytimg.com',
 ];
 
 const DIRECTIVES = {

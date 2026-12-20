@@ -2,15 +2,15 @@ import { useState, useEffect, useRef } from 'react';
 import { HowItWorks } from './PanelHelp';
 import SpotifyConnection from './SpotifyConnection';
 
-const DEFAULT_MUSIC_SETTINGS = { enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1, maxQueueSize: 8, volume: 50, source: 'youtube' };
+const DEFAULT_MUSIC_SETTINGS = { enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1, maxQueueSize: 8, volume: 50, source: 'youtube', autoplay: false };
 function musicSettingsEqual(a, b) {
   return a.enabled === b.enabled && a.allUsers === b.allUsers && a.moderators === b.moderators
     && a.fanMembers === b.fanMembers && a.minFanLevel === b.minFanLevel && a.maxQueueSize === b.maxQueueSize
-    && a.volume === b.volume && a.source === b.source;
+    && a.volume === b.volume && a.source === b.source && a.autoplay === b.autoplay;
 }
 
 const SOURCES = [
-  { id: 'youtube', label: 'YouTube', description: 'Gratis, sin anuncios y sin conectar nada. Suena en este panel.' },
+  { id: 'youtube', label: 'YouTube', description: 'Gratis y sin conectar nada. Suena en este panel.' },
   { id: 'spotify', label: 'Spotify', description: 'Con tu cuenta Premium. Suena en tu app de Spotify.' },
 ];
 
@@ -45,7 +45,7 @@ function SongRow({ song, playing, onRemove }) {
         <p className="text-sm font-bold text-white truncate">{song.title}</p>
         <p className="text-[10px] text-gray-500 truncate">
           {[song.artist, song.durationSec ? formatDuration(song.durationSec) : null].filter(Boolean).join(' · ')}
-          {song.requestedBy && ` · pedido por @${song.requestedBy}`}
+          {song.auto ? ' · automática' : song.requestedBy && ` · pedido por @${song.requestedBy}`}
         </p>
       </div>
       {playing && <span className="text-[10px] font-black uppercase tracking-widest text-green-400 flex-shrink-0">Sonando</span>}
@@ -210,8 +210,9 @@ export default function Music({ socket, queueState, settingsState, soundEnabled,
             </>
           ) : (
             <>
-              <p>Tu chat pide canciones con <code className="theme-chip px-1 py-0.5 rounded text-[10px]">!play nombre</code>: se buscan en YouTube y suenan en orden, sin anuncios y sin conectar ninguna cuenta.</p>
-              <p>La música suena en <span className="font-bold text-white">este panel</span>, igual que las alertas: déjalo abierto mientras transmites. Si OBS está en otra computadora, agrega <code className="theme-chip px-1 py-0.5 rounded text-[10px]">&amp;audio=1</code> a la URL del overlay "Cola de música" y apaga el sonido del panel.</p>
+              <p>Tu chat pide canciones con <code className="theme-chip px-1 py-0.5 rounded text-[10px]">!play nombre</code>: se buscan en YouTube y suenan en orden, sin conectar ninguna cuenta.</p>
+              <p>La música suena en <span className="font-bold text-white">este panel</span>, en un reproductor pequeño de YouTube en una esquina (puedes cambiarlo de lado con ⇆): déjalo abierto mientras transmites. YouTube puede mostrar algún anuncio de vez en cuando; eso lo decide YouTube según el video. Si OBS está en otra computadora, agrega <code className="theme-chip px-1 py-0.5 rounded text-[10px]">&amp;audio=1</code> a la URL del overlay "Cola de música" y apaga el sonido del panel.</p>
+              <p>Con la <span className="font-bold text-white">reproducción automática</span>, cuando se acaba la cola siguen sonando canciones parecidas a la última.</p>
               <p>Cada persona puede tener hasta 3 canciones en espera. Las de más de 10 minutos y los directos se ignoran.</p>
             </>
           )}
@@ -226,6 +227,12 @@ export default function Music({ socket, queueState, settingsState, soundEnabled,
           <Toggle checked={settings.moderators} onChange={(v) => update('moderators', v)} label="Moderadores" description="Permite a los moderadores del creador." />
           <Toggle checked={settings.fanMembers} onChange={(v) => update('fanMembers', v)} label="Nivel específico" description="Aplica el nivel mínimo seleccionado abajo." />
         </div>
+
+        {!usesSpotify && (
+          <div className="mt-3">
+            <Toggle checked={settings.autoplay} onChange={(v) => update('autoplay', v)} label="Reproducción automática" description="Cuando se acaba la cola, sigue con canciones parecidas a la última que sonó." />
+          </div>
+        )}
 
         <label className={`block mt-4 ${settings.enabled && settings.fanMembers && !settings.allUsers ? '' : 'opacity-45 pointer-events-none'}`}>
           <span className="theme-label block text-[10px] uppercase tracking-widest font-black mb-2">Nivel mínimo</span>
@@ -265,7 +272,7 @@ export default function Music({ socket, queueState, settingsState, soundEnabled,
             <button type="button" onClick={startQueue} className="theme-btn-primary theme-btn-md w-full font-bold tracking-wide">Reproducir la cola</button>
           </>
         ) : (
-          <p className="text-gray-600 text-xs italic">{usesSpotify ? 'Nada sonando en Spotify en este momento.' : 'Nada sonando. La primera canción que pidan con !play empieza sola.'}</p>
+          <p className="text-gray-600 text-xs italic">{usesSpotify ? 'Nada sonando en Spotify en este momento.' : settings.autoplay ? 'Nada sonando. La primera canción que pidan con !play empieza sola, y después sigue la reproducción automática.' : 'Nada sonando. La primera canción que pidan con !play empieza sola.'}</p>
         )}
 
         <label className="block mt-5">

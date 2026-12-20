@@ -72,12 +72,12 @@ test('the player script runs in its own context and only returns what the deciph
 
 // ── Tenant: commands, queue and clock ──────────────
 
-function loadMusicModule({ searchSong, resolveAudioUrl }) {
+function loadMusicModule({ searchSong, resolveAudioUrl, relatedSong, playback = 'server' }) {
   const saved = [];
   const stubs = {
     db: { setMusicSettings: async (id, settings) => { saved.push(settings); } },
     auth: { signMusicStreamToken: (licenseId, videoId) => `pass-${licenseId}-${videoId}` },
-    youtubeMusic: { searchSong, resolveAudioUrl },
+    youtubeMusic: { searchSong, resolveAudioUrl, relatedSong: relatedSong || (async () => null) },
   };
   const context = {
     module: { exports: {} },
@@ -90,6 +90,7 @@ function loadMusicModule({ searchSong, resolveAudioUrl }) {
     },
     console: { log() {}, error() {}, warn() {} },
     setTimeout, clearTimeout, Date, Math, Number, Boolean, String, JSON, Error, encodeURIComponent,
+    process: { env: { MUSIC_PLAYBACK: playback } },
   };
   vm.runInNewContext(fs.readFileSync(require.resolve('./lib/tenant/music'), 'utf8'), context);
   return { proto: context.module.exports, saved };
@@ -100,6 +101,8 @@ function makeTenant(options = {}) {
   const { proto, saved } = loadMusicModule({
     searchSong: options.searchSong || (async (query) => song(query.replace(/\D/g, '') || 0, { title: query })),
     resolveAudioUrl: options.resolveAudioUrl || (async (videoId) => { resolved.push(videoId); return { url: 'https://g/x' }; }),
+    relatedSong: options.relatedSong,
+    playback: options.playback,
   });
   const tenant = Object.create(proto);
   const events = [];
@@ -263,11 +266,94 @@ test('only the panel can control playback; an OBS overlay key cannot skip, pause
   tenant.stopMusic();
 });
 
+test('with the YouTube player nothing is downloaded: the song is announced at once, without a stream path', async () => {
+  const { tenant, lastState, resolved } = makeTenant({ playback: 'embed' });
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  const state = lastState();
+  assert.equal(state.nowPlaying.videoId, 'vid1');
+  assert.equal(state.nowPlaying.player, 'embed');
+  assert.equal(state.nowPlaying.streamPath, undefined);
+  assert.deepEqual(resolved, []);
+  tenant.stopMusic();
+});
+
+test('the YouTube player reports the real start (after an ad) and the end; early or stale reports are ignored', async () => {
+  const { tenant, lastState } = makeTenant({ playback: 'embed' });
+  const handlers = {};
+  tenant.registerMusicHandlers({ authMethod: 'overlay_key', on: (name, fn) => { handlers[name] = fn; } });
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  tenant.processPlayCommand('!play song 2', viewer('ana'), {});
+  await flush();
+  const first = tenant.musicState.nowPlaying;
+  handlers.music_track_ended(first.id); // just started: a broken player, not the end
+  assert.equal(tenant.musicState.nowPlaying.id, first.id);
+  handlers.music_track_playing(first.id, 30); // the ad is over and it is at 0:30
+  assert.ok(Math.abs(Date.now() - tenant.musicState.nowPlaying.startedAt - 30000) < 1000);
+  handlers.music_track_ended(999); // another song
+  assert.equal(tenant.musicState.nowPlaying.id, first.id);
+  handlers.music_track_ended(first.id);
+  await flush();
+  assert.equal(lastState().nowPlaying.title, 'song 2');
+  tenant.stopMusic();
+});
+
+test('a video that cannot be embedded is swapped once for another version of the same song', async () => {
+  const searches = [];
+  const { tenant, lastState } = makeTenant({
+    playback: 'embed',
+    searchSong: async (query, options = {}) => {
+      searches.push({ query, exclude: options.exclude || [] });
+      return options.exclude ? song(9, { title: 'Song 1 (audio)' }) : song(1, { title: 'Song 1' });
+    },
+  });
+  const handlers = {};
+  tenant.registerMusicHandlers({ authMethod: 'overlay_key', on: (name, fn) => { handlers[name] = fn; } });
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  handlers.music_playback_error(tenant.musicState.nowPlaying.id, 'embed_blocked');
+  await flush();
+  assert.equal(searches[1].query, 'Song 1 Artist');
+  assert.deepEqual([...searches[1].exclude], ['vid1']);
+  const state = lastState();
+  assert.equal(state.nowPlaying.videoId, 'vid9');
+  assert.equal(state.nowPlaying.requestedBy, 'ana');
+  // The replacement is blocked too: now it is skipped.
+  handlers.music_playback_error(tenant.musicState.nowPlaying.id, 'embed_blocked');
+  await flush();
+  assert.equal(lastState().nowPlaying, null);
+  tenant.stopMusic();
+});
+
+test('autoplay: with the queue empty it keeps going with a related song, never one that just played', async () => {
+  const asked = [];
+  const { tenant, lastState } = makeTenant({
+    playback: 'embed',
+    relatedSong: async (videoId, exclude) => { asked.push({ videoId, exclude: [...exclude] }); return song(7, { title: 'Related' }); },
+  });
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  await tenant.playNextSong(); // autoplay off: silence
+  assert.equal(lastState().nowPlaying, null);
+  assert.equal(asked.length, 0);
+
+  tenant.musicSettings.autoplay = true;
+  tenant.resumeMusic(); // nothing playing, empty queue: autoplay starts
+  await flush();
+  const state = lastState();
+  assert.equal(state.nowPlaying.title, 'Related');
+  assert.equal(state.nowPlaying.auto, true);
+  assert.equal(state.nowPlaying.requestedBy, '');
+  assert.equal(asked[0].videoId, 'vid1');
+  assert.deepEqual(asked[0].exclude, ['vid1']);
+  tenant.stopMusic();
+});
+
 test('settings saved while the music was Spotify still load, with a default volume', () => {
   const { proto } = loadMusicModule({ searchSong: async () => null, resolveAudioUrl: async () => ({}) });
   const legacy = { enabled: false, allUsers: true, moderators: false, fanMembers: true, minFanLevel: 7, maxQueueSize: 5 };
   const result = proto.sanitizeMusicSettings(legacy, proto.defaultMusicSettings());
-  assert.deepEqual({ ...result }, { ...legacy, volume: 50, source: 'youtube' });
+  assert.deepEqual({ ...result }, { ...legacy, volume: 50, source: 'youtube', autoplay: false });
 });
 
 test('normalizeProxy acepta URL, host:puerto y host:puerto:usuario:clave', () => {
@@ -442,5 +528,36 @@ test('sin MUSIC_YOUTUBE_PROXY se usan las proxies de YouTube del Downloader', ()
         for (const [k, v] of [['MUSIC_YOUTUBE_PROXY', saved.m], ['YTDL_YOUTUBE_PROXY', saved.y], ['YTDL_PROXY', saved.t]]) {
             if (v === undefined) delete process.env[k]; else process.env[k] = v;
         }
+    }
+});
+
+test('API oficial: búsqueda de respaldo y consulta de qué videos se pueden insertar', async () => {
+    const { searchWithDataApi, embeddableIds } = require('./youtubeMusic')._internal;
+    const realFetch = globalThis.fetch;
+    const saved = process.env.YOUTUBE_API_KEY;
+    process.env.YOUTUBE_API_KEY = 'k-test';
+    const calls = [];
+    globalThis.fetch = async (url) => {
+        const u = new URL(url);
+        calls.push(u.pathname.split('/').pop());
+        assert.equal(u.searchParams.get('key'), 'k-test');
+        if (u.pathname.endsWith('/search')) {
+            assert.equal(u.searchParams.get('videoEmbeddable'), 'true');
+            return Response.json({ items: [{ id: { videoId: 'a' } }, { id: { videoId: 'b' } }, { id: { videoId: 'c' } }] });
+        }
+        return Response.json({ items: [
+            { id: 'a', status: { embeddable: false }, contentDetails: { duration: 'PT3M' }, snippet: { title: 'A' } },
+            { id: 'b', status: { embeddable: true }, contentDetails: { duration: 'PT3M30S' }, snippet: { title: 'B', channelTitle: 'Artista - Topic', liveBroadcastContent: 'none', thumbnails: { default: { url: 'https://i/b.jpg' } } } },
+            { id: 'c', status: { embeddable: true }, contentDetails: { duration: 'PT30M' }, snippet: { title: 'C' } },
+        ] });
+    };
+    try {
+        const found = await searchWithDataApi('algo', new Set(['zzz']));
+        assert.deepEqual(found, { videoId: 'b', title: 'B', artist: 'Artista', durationSec: 210, albumArt: 'https://i/b.jpg' });
+        assert.deepEqual(calls, ['search', 'videos']);
+        assert.deepEqual([...await embeddableIds(['a', 'b', 'c'])].sort(), ['b', 'c']);
+    } finally {
+        globalThis.fetch = realFetch;
+        if (saved === undefined) delete process.env.YOUTUBE_API_KEY; else process.env.YOUTUBE_API_KEY = saved;
     }
 });

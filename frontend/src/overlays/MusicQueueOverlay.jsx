@@ -23,7 +23,8 @@ function MusicSongRow({ song, playing, customize, rowBg, nameOverride }) {
         <p className="text-sm font-bold text-white truncate">{song.title}</p>
         <p className="text-[10px] text-gray-400 truncate">
           {song.artist}
-          {song.requestedBy && <> · pedido por <span className={nameOverride.className} style={nameOverride.cssVars}>@{song.requestedBy}</span></>}
+          {song.auto && ' · automática'}
+          {!song.auto && song.requestedBy && <> · pedido por <span className={nameOverride.className} style={nameOverride.cssVars}>@{song.requestedBy}</span></>}
         </p>
       </div>
       {playing && (

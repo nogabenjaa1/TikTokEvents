@@ -81,7 +81,27 @@ function getFetch() {
     const { fetch: undiciFetch, ProxyAgent } = require('undici');
     if (!proxyAgents.has(proxy)) proxyAgents.set(proxy, new ProxyAgent(proxy));
     const dispatcher = proxyAgents.get(proxy);
-    return (input, init = {}) => undiciFetch(input, { ...init, dispatcher });
+    return async (input, init = {}) => {
+        // youtubei.js llama a fetch con un Request del fetch global de Node, y
+        // el fetch del paquete undici no lo reconoce (lo convierte a texto:
+        // "Failed to parse URL from [object Request]"). Se desarma en URL +
+        // opciones antes de pasarlo.
+        if (input && typeof input === 'object' && !(input instanceof URL) && typeof input.url === 'string') {
+            const req = input;
+            const method = req.method || 'GET';
+            const body = method === 'GET' || method === 'HEAD' ? undefined : Buffer.from(await req.arrayBuffer());
+            init = {
+                method,
+                headers: Array.from(req.headers.entries()),
+                body,
+                redirect: req.redirect,
+                signal: req.signal,
+                ...init,
+            };
+            input = req.url;
+        }
+        return undiciFetch(input, { ...init, dispatcher });
+    };
 }
 
 // youtubei.js necesita ejecutar un trozo del reproductor de YouTube para

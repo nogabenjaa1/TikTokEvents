@@ -382,3 +382,13 @@ test('la prueba de la URL revisa el principio y el final del archivo', () => {
     assert.deepEqual(probeRanges(500), [[0, 499]]);
     assert.ok(STREAM_CLIENTS.indexOf('ANDROID_VR') < STREAM_CLIENTS.indexOf('IOS'), 'IOS va después de los que no piden PO token');
 });
+
+test('se cambia de IP ante verificación, bloqueo por país o falla de red, no por otros errores', () => {
+    const { isIpFailure, isNetworkError } = require('./youtubeMusic')._internal;
+    assert.ok(isIpFailure(['TV: LOGIN_REQUIRED Sign in to confirm you’re not a bot']));
+    assert.ok(isIpFailure(['TV: UNPLAYABLE It was blocked due to the claimed content by SME.']));
+    assert.ok(isIpFailure(['sesión: fetch failed']));
+    assert.ok(!isIpFailure(['WEB_EMBEDDED: This video is unavailable', 'WEB: No valid URL to decipher']));
+    assert.ok(isNetworkError('Connect Timeout Error'));
+    assert.ok(!isNetworkError('Video unavailable'));
+});

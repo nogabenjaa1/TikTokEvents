@@ -295,26 +295,43 @@ function fromVideo(video) {
     };
 }
 
+// Fallas de red con el proxy (lento, sin conexión): vale la pena otra IP.
+const isNetworkError = (message) => /fetch failed|timeout|ECONNRESET|ECONNREFUSED|socket|UND_ERR/i.test(String(message || ''));
+
 // Primera canción que sirva para `query`, o null si no hay ninguna. !play no
 // deja elegir entre varias, así que se apuesta por la más relevante.
+// Se busca en YouTube Music (resultados de canciones, mucho mejores) y, si
+// falla la red, se cambia de IP y se reintenta ahí mismo: caer a la búsqueda
+// de YouTube normal por un proxy lento trae videos que no son la canción.
 async function searchSong(query) {
     let yt;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const proxy = getProxy();
+        try {
+            yt = await getClient();
+        } catch (err) {
+            if (attempt === 0 && proxy && isNetworkError(err.message) && rotateProxy(proxy)) continue;
+            throw new MusicSearchError(`No se pudo iniciar la sesión con YouTube: ${err.message}`);
+        }
+        try {
+            const music = await yt.music.search(query, { type: 'song' });
+            for (const item of music?.songs?.contents || []) {
+                const song = fromMusicItem(item);
+                if (song) return song;
+            }
+            break; // sin resultados que sirvan: se prueba YouTube normal
+        } catch (err) {
+            if (attempt === 0 && proxy && isNetworkError(err.message) && rotateProxy(proxy)) {
+                console.warn('[Música] Búsqueda en YouTube Music falló por red; probando con otra IP:', err.message);
+                continue;
+            }
+            // YouTube Music a veces falla donde YouTube normal no: se sigue abajo.
+            console.warn('[Música] Búsqueda en YouTube Music falló, se intenta en YouTube:', err.message);
+            break;
+        }
+    }
     try {
         yt = await getClient();
-    } catch (err) {
-        throw new MusicSearchError(`No se pudo iniciar la sesión con YouTube: ${err.message}`);
-    }
-    try {
-        const music = await yt.music.search(query, { type: 'song' });
-        for (const item of music?.songs?.contents || []) {
-            const song = fromMusicItem(item);
-            if (song) return song;
-        }
-    } catch (err) {
-        // YouTube Music a veces falla donde YouTube normal no: se sigue abajo.
-        console.warn('[Música] Búsqueda en YouTube Music falló, se intenta en YouTube:', err.message);
-    }
-    try {
         const results = await yt.search(query, { type: 'video' });
         for (const video of results?.videos || []) {
             const song = fromVideo(video);
@@ -461,8 +478,14 @@ function parseRange(header, total) {
     return { start, end };
 }
 
-// "Sign in to confirm you're not a bot": YouTube desconfía de la IP.
-const isBotCheck = (failures) => failures.some((f) => /LOGIN_REQUIRED|not a bot/i.test(f));
+// Fallas que dependen de la IP y que otra IP puede resolver:
+//   - "Sign in to confirm you're not a bot": YouTube desconfía de la IP.
+//   - Bloqueo por país ("blocked due to the claimed content", "not available
+//     in your country"): con proxies sin país fijo, otra IP puede caer en un
+//     país donde sí se puede.
+//   - Fallas de red del proxy (lento, conexión cortada).
+const IP_FAILURE_RE = /LOGIN_REQUIRED|not a bot|claimed content|in your country|fetch failed|timeout|ECONNRESET|UND_ERR/i;
+const isIpFailure = (failures) => failures.some((f) => IP_FAILURE_RE.test(f));
 
 // Cuántas IPs nuevas se prueban por canción antes de rendirse.
 function maxRotations() {
@@ -532,9 +555,9 @@ async function resolveAudioUrl(videoId) {
         }
         failures = result.failures;
         // Solo vale la pena cambiar de IP si el problema fue la IP.
-        if (!proxy || !isBotCheck(failures) || attempt === rotations) break;
+        if (!proxy || !isIpFailure(failures) || attempt === rotations) break;
         if (!rotateProxy(proxy)) break;
-        console.warn(`[Música] YouTube pidió verificación a la IP del proxy; probando con otra (${attempt + 1}/${rotations}).`);
+        console.warn(`[Música] La IP del proxy no sirvió (verificación, país o red); probando con otra (${attempt + 1}/${rotations}).`);
     }
     // Ningún cliente sirvió: la sesión puede haber quedado vieja.
     resetClient();
@@ -604,5 +627,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS, isIpFailure, isNetworkError },
 };

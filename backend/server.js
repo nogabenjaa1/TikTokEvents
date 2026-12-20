@@ -62,7 +62,6 @@ const crypto = require('crypto');
 const { WebcastPushConnection: WebcastPushConnectionV1 } = require('tiktok-live-connector-v1');
 const path = require('path');
 const fs = require('fs');
-const { Readable } = require('stream');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const compression = require('compression');
@@ -909,23 +908,22 @@ app.get('/api/music/stream/:token', musicStreamLimiter, async (req, res) => {
         console.error(`[${who}] [MÚSICA] No se pudo servir el audio de ${grant.videoId}:`, err.message);
         return res.status(502).end();
     }
-    const { response, mimeType } = opened;
-    res.status(response.status);
+    const { status, headers, body, mimeType, abort } = opened;
+    res.status(status);
     res.setHeader('Content-Type', mimeType);
-    for (const header of ['content-length', 'content-range', 'accept-ranges']) {
-        const value = response.headers.get(header);
-        if (value) res.setHeader(header, value);
-    }
-    if (!response.headers.get('accept-ranges')) res.setHeader('Accept-Ranges', 'bytes');
+    for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
     res.setHeader('Cache-Control', 'private, max-age=3600');
     // Helmet manda Cross-Origin-Resource-Policy: same-origin por defecto, y
     // con el frontend en otro dominio el navegador no dejaría reproducirlo.
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    if (!response.body) return res.end();
-    const body = Readable.fromWeb(response.body);
+    if (!body) return res.end();
     // Si el navegador corta (cambió de canción, adelantó), se deja de bajar.
-    res.on('close', () => body.destroy());
-    body.on('error', () => res.destroy());
+    let clientGone = false;
+    res.on('close', () => { clientGone = true; abort(); body.destroy(); });
+    body.on('error', (err) => {
+        if (!clientGone) console.warn(`[MÚSICA] Se cortó el audio de ${grant.videoId}:`, err.message);
+        res.destroy();
+    });
     body.pipe(res);
 });
 

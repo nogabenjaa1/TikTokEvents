@@ -302,3 +302,58 @@ test('parseCookies acepta cabecera Cookie y cookies.txt', () => {
     assert.equal(parseCookies(txt), 'SID=aaa; HSID=bbb');
     assert.equal(parseCookies(txt.replace(/\n/g, '\\n')), 'SID=aaa; HSID=bbb');
 });
+
+test('parseRange traduce la cabecera Range del navegador', () => {
+    const { parseRange } = require('./youtubeMusic')._internal;
+    assert.equal(parseRange(undefined, 100), null);
+    assert.deepEqual(parseRange('bytes=0-', 100), { start: 0, end: 99 });
+    assert.deepEqual(parseRange('bytes=10-19', 100), { start: 10, end: 19 });
+    assert.deepEqual(parseRange('bytes=90-500', 100), { start: 90, end: 99 });
+    assert.deepEqual(parseRange('bytes=-10', 100), { start: 90, end: 99 });
+    assert.equal(parseRange('bytes=100-', 100), 'invalid');
+    assert.equal(parseRange('bytes=-', 100), 'invalid');
+});
+
+test('contentLengthOf usa el tamaño del formato o el clen de la URL', () => {
+    const { contentLengthOf } = require('./youtubeMusic')._internal;
+    assert.equal(contentLengthOf({ content_length: '1234' }, 'https://x/v?clen=9'), 1234);
+    assert.equal(contentLengthOf({}, 'https://x/v?clen=999'), 999);
+    assert.equal(contentLengthOf({}, 'https://x/v'), null);
+});
+
+test('openAudioStream pide a googlevideo con &range= y el User-Agent del cliente', async () => {
+    const yt = require('./youtubeMusic');
+    const calls = [];
+    const realFetch = globalThis.fetch;
+    const savedProxy = process.env.MUSIC_YOUTUBE_PROXY;
+    delete process.env.MUSIC_YOUTUBE_PROXY;
+    globalThis.fetch = async (url, init) => {
+        calls.push({ url, ua: init.headers['user-agent'], range: init.headers.range || init.headers.Range });
+        const [, a, b] = /range=(\d+)-(\d+)/.exec(url);
+        return new Response(Buffer.alloc(Number(b) - Number(a) + 1, 7), { status: 200 });
+    };
+    try {
+        yt._internal.rememberAudioUrl('vid1', { url: 'https://gv.example/videoplayback?id=1', client: 'IOS', userAgent: 'UA-IOS', cpn: 'cpn123', mimeType: 'audio/webm', contentLength: 1000 });
+        const opened = await yt.openAudioStream('vid1', 'bytes=100-');
+        assert.equal(opened.status, 206);
+        assert.equal(opened.headers['content-range'], 'bytes 100-999/1000');
+        assert.equal(opened.headers['content-length'], '900');
+        let size = 0;
+        for await (const chunk of opened.body) size += chunk.length;
+        assert.equal(size, 900);
+        assert.equal(calls.length, 1);
+        assert.match(calls[0].url, /&cpn=cpn123&range=100-999$/);
+        assert.equal(calls[0].ua, 'UA-IOS');
+        assert.equal(calls[0].range, undefined);
+        const whole = await yt.openAudioStream('vid1', undefined);
+        assert.equal(whole.status, 200);
+        assert.equal(whole.headers['content-range'], undefined);
+        whole.abort();
+        whole.body.destroy();
+        const bad = await yt.openAudioStream('vid1', 'bytes=5000-');
+        assert.equal(bad.status, 416);
+    } finally {
+        globalThis.fetch = realFetch;
+        if (savedProxy !== undefined) process.env.MUSIC_YOUTUBE_PROXY = savedProxy;
+    }
+});

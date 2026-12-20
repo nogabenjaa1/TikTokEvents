@@ -373,3 +373,10 @@ test('pickAudioFormat elige el audio más liviano que llegue a la tasa objetivo'
     assert.equal(pickAudioFormat(formats.filter((x) => x.itag === 140), 64000).itag, 140, 'sin WebM usa MP4');
     assert.equal(pickAudioFormat([], 64000), null);
 });
+
+test('la prueba de la URL revisa el principio y el final del archivo', () => {
+    const { probeRanges, STREAM_CLIENTS } = require('./youtubeMusic')._internal;
+    assert.deepEqual(probeRanges(2000000), [[0, 1023], [1998976, 1999999]]);
+    assert.deepEqual(probeRanges(500), [[0, 499]]);
+    assert.ok(STREAM_CLIENTS.indexOf('ANDROID_VR') < STREAM_CLIENTS.indexOf('IOS'), 'IOS va después de los que no piden PO token');
+});

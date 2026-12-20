@@ -41,7 +41,10 @@ const SESSION_TTL_MS = 3 * 60 * 60 * 1000;
 // Clientes de InnerTube que se prueban en orden para conseguir el audio.
 // Algunos exigen un "PO token" (anti-bot) y devuelven URLs que dan 403; por
 // eso se comprueba cada URL con una petición mínima antes de darla por buena.
-const STREAM_CLIENTS = ['TV', 'WEB_EMBEDDED', 'IOS', 'ANDROID_VR', 'WEB'];
+// Orden: primero los que no piden PO token (TV, TV_SIMPLY, ANDROID_VR); IOS y
+// WEB al final, porque sin PO token googlevideo les deja bajar solo el
+// principio del archivo y después responde 403.
+const STREAM_CLIENTS = ['TV', 'TV_SIMPLY', 'ANDROID_VR', 'WEB_EMBEDDED', 'IOS', 'WEB'];
 
 class MusicSearchError extends Error {}
 class MusicStreamError extends Error {}
@@ -407,13 +410,23 @@ async function discard(res) {
     try { await res.body?.cancel(); } catch { /* nada que cerrar */ }
 }
 
-// ¿La URL sirve de verdad? Se pide el primer KB igual que en la descarga
-// real: si googlevideo lo rechaza (cliente que exige PO token, User-Agent que
-// no cuadra), se prueba el siguiente cliente.
+// ¿La URL sirve de verdad? Se pide igual que en la descarga real el primer KB
+// y también el último: a los clientes que exigen PO token (IOS, WEB)
+// googlevideo les sirve el principio del archivo pero responde 403 más
+// adelante, así que probar solo el inicio no alcanza.
+function probeRanges(total) {
+    const first = [0, Math.min(1023, total - 1)];
+    if (total <= 2048) return [first];
+    return [first, [total - 1024, total - 1]];
+}
+
 async function probeAudioUrl(entry) {
-    const res = await fetchChunk(entry, 0, Math.min(1023, entry.contentLength - 1));
-    await discard(res);
-    return res.ok;
+    for (const [start, end] of probeRanges(entry.contentLength)) {
+        const res = await fetchChunk(entry, start, end);
+        await discard(res);
+        if (!res.ok) return false;
+    }
+    return true;
 }
 
 // Cabecera Range del navegador -> { start, end } dentro de [0, total), null si
@@ -577,5 +590,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS },
 };

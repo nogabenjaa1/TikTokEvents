@@ -21,6 +21,7 @@
 // youtubei.js es solo ESM y el backend es CommonJS: se carga con import()
 // dinámico (funciona en cualquier Node >= 18, sin depender de require(esm)).
 const vm = require('vm');
+const crypto = require('crypto');
 
 // Canciones de más de 10 minutos casi siempre son mixes o "1 hora de...":
 // una sola ocuparía todo el directo. Directos en vivo (duración 0) tampoco.
@@ -46,10 +47,13 @@ class MusicStreamError extends Error {}
 
 // Proxy opcional para todo lo que habla con YouTube (búsqueda y audio). Mismo
 // criterio que YTDL_YOUTUBE_PROXY del Downloader: una o varias URLs separadas
-// por comas, se usa una al azar. Sin la variable va directo.
-function pickProxy() {
-    const list = String(process.env.MUSIC_YOUTUBE_PROXY || '').split(',').map(normalizeProxy).filter(Boolean);
-    return list.length ? list[Math.floor(Math.random() * list.length)] : null;
+// por comas. Sin la variable va directo.
+//
+// Se usa UN proxy a la vez (`currentProxy`), no uno al azar por petición: las
+// URLs de audio de googlevideo solo sirven desde la IP que las pidió, así que
+// resolver con una IP y descargar con otra daría 403.
+function configuredProxies() {
+    return String(process.env.MUSIC_YOUTUBE_PROXY || '').split(',').map(normalizeProxy).filter(Boolean);
 }
 
 // Los proveedores de proxies suelen entregarlos como "host:puerto:usuario:clave"
@@ -69,18 +73,70 @@ function normalizeProxy(raw) {
     return null;
 }
 
-// Un agente por URL de proxy (reusa las conexiones entre peticiones).
-const proxyAgents = new Map();
+const SESSION_RE = /(session-)([A-Za-z0-9]+)/i;
+const SESSION_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
-// fetch que pasa por el proxy si hay uno configurado. Se usan el fetch y el
-// ProxyAgent del MISMO paquete undici: mezclar el agente del paquete con el
-// fetch global de Node puede fallar si sus versiones no coinciden.
+function randomSessionId(length) {
+    const bytes = crypto.randomBytes(length);
+    let out = '';
+    for (const b of bytes) out += SESSION_ALPHABET[b % SESSION_ALPHABET.length];
+    return out;
+}
+
+// Proxies rotativos con sesión fija (scrapegw y casi todos los residenciales):
+// la IP queda atada al "session-XXXX" del usuario, y cambiar XXXX da una IP
+// nueva. Devuelve la misma URL con otra sesión, o null si no tiene sesión.
+function withNewSession(proxyUrl) {
+    let url;
+    try { url = new URL(proxyUrl); } catch { return null; }
+    const user = decodeURIComponent(url.username);
+    const match = user.match(SESSION_RE);
+    if (!match) return null;
+    url.username = encodeURIComponent(user.replace(SESSION_RE, `$1${randomSessionId(match[2].length)}`));
+    return url.toString();
+}
+
+let currentProxy;      // undefined = todavía no se eligió; null = sin proxy
+let currentDispatcher = null;
+
+function getProxy() {
+    if (currentProxy === undefined) {
+        const list = configuredProxies();
+        currentProxy = list.length ? list[Math.floor(Math.random() * list.length)] : null;
+    }
+    return currentProxy;
+}
+
+// Cambia a otra IP: otra sesión del mismo proxy si se puede, si no otro proxy
+// de la lista. `failedProxy` evita que dos pedidos que fallaron a la vez roten
+// dos veces seguidas. Devuelve false si no hay a dónde rotar.
+function rotateProxy(failedProxy) {
+    if (getProxy() !== failedProxy) return true; // otro pedido ya rotó
+    const list = configuredProxies();
+    const others = list.filter((p) => p !== failedProxy);
+    const base = others.length ? others[Math.floor(Math.random() * others.length)] : failedProxy;
+    const next = withNewSession(base) || (base !== failedProxy ? base : null);
+    if (!next) return false;
+    if (currentDispatcher) {
+        const old = currentDispatcher;
+        currentDispatcher = null;
+        old.close().catch(() => {});
+    }
+    currentProxy = next;
+    resetClient();
+    audioUrlCache.clear(); // eran de la IP anterior
+    return true;
+}
+
+// fetch que pasa por el proxy actual si hay uno configurado. Se usan el fetch
+// y el ProxyAgent del MISMO paquete undici: mezclar el agente del paquete con
+// el fetch global de Node puede fallar si sus versiones no coinciden.
 function getFetch() {
-    const proxy = pickProxy();
+    const proxy = getProxy();
     if (!proxy) return fetch;
     const { fetch: undiciFetch, ProxyAgent } = require('undici');
-    if (!proxyAgents.has(proxy)) proxyAgents.set(proxy, new ProxyAgent(proxy));
-    const dispatcher = proxyAgents.get(proxy);
+    if (!currentDispatcher) currentDispatcher = new ProxyAgent(proxy);
+    const dispatcher = currentDispatcher;
     return async (input, init = {}) => {
         // youtubei.js llama a fetch con un Request del fetch global de Node, y
         // el fetch del paquete undici no lo reconoce (lo convierte a texto:
@@ -118,6 +174,31 @@ function evaluatePlayerScript(data, env) {
     return vm.runInContext(code, sandbox, { timeout: 5000 });
 }
 
+// Cookies de una cuenta de Google con sesión iniciada (MUSIC_YOUTUBE_COOKIE).
+// Con sesión, YouTube casi nunca pide "confirmar que no eres un bot". Acepta
+// la cabecera Cookie tal cual ("SID=...; HSID=...") o el contenido de un
+// cookies.txt (formato Netscape, el que exportan las extensiones), del que se
+// toman solo las de youtube.com/google.com. Usa una cuenta secundaria: YouTube
+// puede suspender la cuenta que se use así.
+function parseCookies(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return '';
+    // En Render las líneas a veces llegan unidas con "\n" literal.
+    const text = value.replace(/\\n/g, '\n');
+    if (!text.includes('\t')) return text.replace(/^cookie:\s*/i, '');
+    const pairs = [];
+    for (const line of text.split(/\r?\n/)) {
+        const cleaned = line.replace(/^#HttpOnly_/, '');
+        if (!cleaned.trim() || cleaned.startsWith('#')) continue;
+        const cols = cleaned.split('\t');
+        if (cols.length < 7) continue;
+        const domain = cols[0].replace(/^\./, '').toLowerCase();
+        if (!/(^|\.)(youtube|google)\.com$/.test(domain)) continue;
+        pairs.push(`${cols[5]}=${cols[6]}`);
+    }
+    return pairs.join('; ');
+}
+
 let clientPromise = null;
 let clientCreatedAt = 0;
 
@@ -128,11 +209,13 @@ async function createClient() {
     // que la librería no conoce; no afectan al resultado y ensucian los logs.
     if (Log && Log.setLevel && Log.Level) Log.setLevel(Log.Level.ERROR);
     const customFetch = getFetch();
+    const cookie = parseCookies(process.env.MUSIC_YOUTUBE_COOKIE);
     return Innertube.create({
         retrieve_player: true,
         generate_session_locally: true,
         cache: new UniversalCache(false),
         fetch: customFetch,
+        ...(cookie ? { cookie } : {}),
     });
 }
 
@@ -263,9 +346,16 @@ async function probeAudioUrl(url) {
     return res.ok;
 }
 
-async function resolveAudioUrl(videoId) {
-    const cached = cachedAudioUrl(videoId);
-    if (cached) return cached;
+// "Sign in to confirm you're not a bot": YouTube desconfía de la IP.
+const isBotCheck = (failures) => failures.some((f) => /LOGIN_REQUIRED|not a bot/i.test(f));
+
+// Cuántas IPs nuevas se prueban por canción antes de rendirse.
+function maxRotations() {
+    const n = Number(process.env.MUSIC_YOUTUBE_PROXY_ROTATIONS);
+    return Number.isInteger(n) && n >= 0 ? Math.min(n, 10) : 4;
+}
+
+async function tryResolveAudioUrl(videoId) {
     const yt = await getClient();
     const failures = [];
     for (const client of STREAM_CLIENTS) {
@@ -286,16 +376,43 @@ async function resolveAudioUrl(videoId) {
                 failures.push(`${client}: googlevideo rechazó la URL`);
                 continue;
             }
-            const entry = {
-                url,
-                mimeType: String(format.mime_type || 'audio/webm').split(';')[0],
-                contentLength: Number(format.content_length) || null,
+            return {
+                entry: {
+                    url,
+                    mimeType: String(format.mime_type || 'audio/webm').split(';')[0],
+                    contentLength: Number(format.content_length) || null,
+                },
+                failures,
             };
-            rememberAudioUrl(videoId, entry);
-            return entry;
         } catch (err) {
             failures.push(`${client}: ${err.message}`);
         }
+    }
+    return { entry: null, failures };
+}
+
+async function resolveAudioUrl(videoId) {
+    const cached = cachedAudioUrl(videoId);
+    if (cached) return cached;
+    const rotations = maxRotations();
+    let failures = [];
+    for (let attempt = 0; attempt <= rotations; attempt++) {
+        const proxy = getProxy();
+        let result;
+        try {
+            result = await tryResolveAudioUrl(videoId);
+        } catch (err) {
+            result = { entry: null, failures: [`sesión: ${err.message}`] };
+        }
+        if (result.entry) {
+            rememberAudioUrl(videoId, result.entry);
+            return result.entry;
+        }
+        failures = result.failures;
+        // Solo vale la pena cambiar de IP si el problema fue la IP.
+        if (!proxy || !isBotCheck(failures) || attempt === rotations) break;
+        if (!rotateProxy(proxy)) break;
+        console.warn(`[Música] YouTube pidió verificación a la IP del proxy; probando con otra (${attempt + 1}/${rotations}).`);
     }
     // Ningún cliente sirvió: la sesión puede haber quedado vieja.
     resetClient();
@@ -331,5 +448,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies },
 };

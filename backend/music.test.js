@@ -276,3 +276,29 @@ test('normalizeProxy acepta URL, host:puerto y host:puerto:usuario:clave', () =>
     assert.equal(normalizeProxy(''), null);
     assert.equal(normalizeProxy('basura'), null);
 });
+
+test('withNewSession cambia solo el id de sesión del usuario del proxy', () => {
+    const { withNewSession } = require('./youtubeMusic')._internal;
+    const base = 'http://abc-country-us-session-mxugurtqnl-lifetime-10:cl%40ve@rp.example.com:6060';
+    const next = withNewSession(base);
+    const m = next.match(/^http:\/\/abc-country-us-session-([a-z0-9]{10})-lifetime-10:cl%40ve@rp\.example\.com:6060\/?$/);
+    assert.ok(m, next);
+    assert.notEqual(m[1], 'mxugurtqnl');
+    assert.equal(withNewSession('http://user:pass@h.com:80'), null);
+    assert.equal(withNewSession('no es url'), null);
+});
+
+test('parseCookies acepta cabecera Cookie y cookies.txt', () => {
+    const { parseCookies } = require('./youtubeMusic')._internal;
+    assert.equal(parseCookies(''), '');
+    assert.equal(parseCookies('SID=a; HSID=b'), 'SID=a; HSID=b');
+    assert.equal(parseCookies('Cookie: SID=a'), 'SID=a');
+    const txt = [
+        '# Netscape HTTP Cookie File',
+        '.youtube.com\tTRUE\t/\tTRUE\t0\tSID\taaa',
+        '#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tHSID\tbbb',
+        '.otro.com\tTRUE\t/\tTRUE\t0\tX\tzzz',
+    ].join('\n');
+    assert.equal(parseCookies(txt), 'SID=aaa; HSID=bbb');
+    assert.equal(parseCookies(txt.replace(/\n/g, '\\n')), 'SID=aaa; HSID=bbb');
+});

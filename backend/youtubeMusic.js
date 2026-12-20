@@ -36,6 +36,10 @@ const MAX_SONG_SECONDS = 10 * 60;
 // resolverlas de nuevo en cada petición de Range del mismo <audio>.
 const AUDIO_URL_TTL_MS = 60 * 60 * 1000;
 const AUDIO_URL_CACHE_MAX = 200;
+// Canciones que se guardan bajadas en disco (a ~64 kbps son 1.5-2 MB cada
+// una): alcanza para la que suena, las siguientes de la cola y repetidas.
+const AUDIO_FILES_MAX = Math.max(5, Math.min(200, Number(process.env.MUSIC_AUDIO_FILES_MAX) || 40));
+const AUDIO_DIR = path.join(os.tmpdir(), 'tkc-music-audio');
 
 // La sesión de InnerTube (visitor data, reproductor descargado) se renueva
 // cada pocas horas: YouTube cambia el reproductor y una sesión vieja empieza
@@ -359,21 +363,39 @@ async function searchSong(query) {
     }
 }
 
-// videoId -> { url, mimeType, contentLength, at }
+// videoId -> entrada de audio: { url, mimeType, contentLength, at } si se baja
+// de googlevideo al servirla, o { file, mimeType, contentLength, at } si yt-dlp
+// ya la bajó a disco (ver downloadWithYtDlp).
 const audioUrlCache = new Map();
 
+function forgetAudio(videoId) {
+    const entry = audioUrlCache.get(videoId);
+    audioUrlCache.delete(videoId);
+    if (entry?.file) fs.rm(entry.file, { force: true }, () => {});
+}
+
 function rememberAudioUrl(videoId, entry) {
+    const previous = audioUrlCache.get(videoId);
+    if (previous?.file && previous.file !== entry.file) fs.rm(previous.file, { force: true }, () => {});
+    audioUrlCache.delete(videoId); // al final del orden: es la más reciente
     audioUrlCache.set(videoId, { ...entry, at: Date.now() });
-    while (audioUrlCache.size > AUDIO_URL_CACHE_MAX) audioUrlCache.delete(audioUrlCache.keys().next().value);
+    const files = [...audioUrlCache].filter(([, e]) => e.file);
+    for (const [id] of files.slice(0, Math.max(0, files.length - AUDIO_FILES_MAX))) forgetAudio(id);
+    while (audioUrlCache.size > AUDIO_URL_CACHE_MAX) forgetAudio(audioUrlCache.keys().next().value);
 }
 
 function cachedAudioUrl(videoId) {
     const entry = audioUrlCache.get(videoId);
     if (!entry) return null;
-    if (Date.now() - entry.at > AUDIO_URL_TTL_MS) {
-        audioUrlCache.delete(videoId);
+    // Un archivo en disco no vence (solo sale por las más nuevas, ver
+    // AUDIO_FILES_MAX), salvo que alguien lo haya borrado; una URL de
+    // googlevideo sí.
+    const stale = entry.file ? !fs.existsSync(entry.file) : Date.now() - entry.at > AUDIO_URL_TTL_MS;
+    if (stale) {
+        forgetAudio(videoId);
         return null;
     }
+    entry.at = Date.now();
     return entry;
 }
 
@@ -505,7 +527,9 @@ function parseRange(header, total) {
 //     in your country"): con proxies sin país fijo, otra IP puede caer en un
 //     país donde sí se puede.
 //   - Fallas de red del proxy (lento, conexión cortada).
-const IP_FAILURE_RE = /LOGIN_REQUIRED|not a bot|claimed content|in your country|fetch failed|timeout|ECONNRESET|UND_ERR/i;
+//   - 403 de googlevideo: con un proxy que no mantiene la IP de la sesión, la
+//     URL ya no corresponde a la IP que la baja.
+const IP_FAILURE_RE = /LOGIN_REQUIRED|not a bot|claimed content|in your country|fetch failed|timeout|ECONNRESET|UND_ERR|\b403\b/i;
 const isIpFailure = (failures) => failures.some((f) => IP_FAILURE_RE.test(f));
 
 // Cuántas IPs nuevas se prueban por canción antes de rendirse.
@@ -518,11 +542,13 @@ function maxRotations() {
 // El mismo binario que usa el Downloader (lo baja scripts/download-ytdlp.js en
 // cada npm install). yt-dlp se actualiza casi a diario contra los cambios de
 // YouTube (clientes que siguen sirviendo, PO token, descifrado), así que se
-// prueba primero; youtubei.js queda de respaldo. Solo se le pide la info del
-// video: el audio lo baja este servidor por el MISMO proxy, porque la URL
-// queda atada a la IP que la pidió.
+// prueba primero; youtubei.js queda de respaldo. Igual que en el Downloader,
+// yt-dlp baja el archivo completo él mismo (a una carpeta temporal) y este
+// servidor lo sirve desde el disco: pedirle solo la URL y bajarla aparte daba
+// 403 de googlevideo (la URL va atada a la IP y a la forma de pedirla que solo
+// yt-dlp conoce).
 const YTDLP_BIN = path.join(__dirname, 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
-const YTDLP_TIMEOUT_MS = 60 * 1000;
+const YTDLP_TIMEOUT_MS = 2 * 60 * 1000;
 
 // Cookies para yt-dlp (formato cookies.txt): MUSIC_YOUTUBE_COOKIE si viene en
 // ese formato, si no las del Downloader (YTDL_YOUTUBE_COOKIES). Se escriben a
@@ -562,64 +588,76 @@ function runYtDlp(args) {
     });
 }
 
-// De la info de yt-dlp, el formato solo de audio que se va a usar (mismo
-// criterio de calidad que pickAudioFormat), o null.
-function pickYtDlpFormat(info) {
-    const candidates = (info?.formats || []).filter((f) => f && f.url
-        && f.vcodec === 'none' && f.acodec && f.acodec !== 'none'
-        && (!f.protocol || f.protocol === 'https' || f.protocol === 'http'));
-    // Los "-drc" (rango dinámico comprimido) solo si no hay otros.
-    const plain = candidates.filter((f) => !/drc/i.test(String(f.format_id || '')));
-    const list = (plain.length ? plain : candidates).map((f) => ({
-        source: f,
-        has_audio: true,
-        has_video: false,
-        bitrate: Math.round(Number(f.abr || f.tbr || 0) * 1000),
-        mime_type: f.ext === 'webm' ? 'audio/webm' : 'audio/mp4',
-    }));
-    return pickAudioFormat(list)?.source || null;
+// Formato que se le pide a yt-dlp: solo audio, el más liviano que llegue a la
+// tasa objetivo (mismo criterio que pickAudioFormat), Opus/WebM antes que
+// AAC/MP4 y sin las pistas "-drc"; si nada cumple, el mejor audio que haya.
+function ytDlpFormatSelector(kbps = targetBitrate() / 1000) {
+    const plain = '[vcodec=none][format_id!*=drc]';
+    return [
+        `wa[ext=webm][abr>=${kbps}]${plain}`,
+        `wa[ext=m4a][abr>=${kbps}]${plain}`,
+        `ba[ext=webm]${plain}`,
+        `ba[ext=m4a]${plain}`,
+        'ba',
+    ].join('/');
 }
 
-function entryFromYtDlpFormat(format) {
-    const headers = {};
-    for (const [name, value] of Object.entries(format.http_headers || {})) {
-        if (typeof value === 'string') headers[name.toLowerCase()] = value;
-    }
-    const contentLength = Number(format.filesize) > 0 ? Number(format.filesize) : contentLengthOf({}, format.url);
-    if (!contentLength) return null;
-    return {
-        url: format.url,
-        client: `yt-dlp ${format.format_id || ''}`.trim(),
-        headers,
-        userAgent: headers['user-agent'] || DESKTOP_USER_AGENT,
-        mimeType: format.ext === 'webm' ? 'audio/webm' : 'audio/mp4',
-        contentLength,
-    };
+const MIME_BY_EXT = { webm: 'audio/webm', m4a: 'audio/mp4', mp4: 'audio/mp4', opus: 'audio/ogg', ogg: 'audio/ogg', mp3: 'audio/mpeg' };
+
+// Bajadas en curso: si dos pedidos llegan a la vez por la misma canción
+// (el aviso de "siguiente" y el reproductor), se baja una sola vez.
+const downloadsInFlight = new Map();
+
+function downloadWithYtDlp(videoId) {
+    const pending = downloadsInFlight.get(videoId);
+    if (pending) return pending;
+    const job = (async () => {
+        if (!fs.existsSync(YTDLP_BIN)) throw new Error('yt-dlp no está instalado');
+        fs.mkdirSync(AUDIO_DIR, { recursive: true });
+        // Nombre único por intento: un intento fallido no deja basura que el
+        // siguiente confunda con la canción.
+        const base = `${videoId}-${crypto.randomBytes(4).toString('hex')}`;
+        const args = [
+            '-f', ytDlpFormatSelector(),
+            '-o', path.join(AUDIO_DIR, `${base}.%(ext)s`),
+            '--print', 'after_move:filepath',
+            '--no-playlist', '--no-warnings', '--no-part', '--no-mtime', '--no-cache-dir',
+            '--retries', '3', '--fragment-retries', '3',
+            '--max-filesize', '40M',
+        ];
+        const proxy = getProxy();
+        if (proxy) args.push('--proxy', proxy);
+        const cookies = ytDlpCookiesPath();
+        if (cookies) args.push('--cookies', cookies);
+        args.push('--', `https://www.youtube.com/watch?v=${videoId}`);
+        let file;
+        try {
+            const out = String(await runYtDlp(args)).trim().split('\n').filter(Boolean);
+            file = out[out.length - 1];
+            const size = file ? fs.statSync(file).size : 0;
+            if (!size) throw new Error('yt-dlp no dejó ningún archivo');
+            const ext = path.extname(file).slice(1).toLowerCase();
+            return { file, client: 'yt-dlp', mimeType: MIME_BY_EXT[ext] || 'audio/webm', contentLength: size };
+        } catch (err) {
+            for (const name of fs.readdirSync(AUDIO_DIR)) {
+                if (name.startsWith(base)) fs.rm(path.join(AUDIO_DIR, name), { force: true }, () => {});
+            }
+            throw err;
+        }
+    })();
+    downloadsInFlight.set(videoId, job);
+    job.then(() => downloadsInFlight.delete(videoId), () => downloadsInFlight.delete(videoId));
+    return job;
 }
 
-async function resolveWithYtDlp(videoId) {
-    if (!fs.existsSync(YTDLP_BIN)) throw new Error('yt-dlp no está instalado');
-    const args = ['--dump-json', '--skip-download', '--no-playlist', '--no-warnings'];
-    const proxy = getProxy();
-    if (proxy) args.push('--proxy', proxy);
-    const cookies = ytDlpCookiesPath();
-    if (cookies) args.push('--cookies', cookies);
-    args.push('--', `https://www.youtube.com/watch?v=${videoId}`);
-    const info = JSON.parse(await runYtDlp(args));
-    const format = pickYtDlpFormat(info);
-    if (!format) throw new Error('sin formato de audio');
-    const entry = entryFromYtDlpFormat(format);
-    if (!entry) throw new Error('formato sin tamaño');
-    return entry;
-}
+// Al arrancar se borra lo que haya quedado de un proceso anterior: la caché
+// vive en memoria y esos archivos ya no los conoce nadie.
+try { fs.rmSync(AUDIO_DIR, { recursive: true, force: true }); } catch { /* no había nada */ }
 
 async function tryResolveAudioUrl(videoId) {
     const failures = [];
     try {
-        const entry = await resolveWithYtDlp(videoId);
-        const rejected = await probeAudioUrl(entry);
-        if (!rejected) return { entry, failures };
-        failures.push(`${entry.client}: ${rejected}`);
+        return { entry: await downloadWithYtDlp(videoId), failures };
     } catch (err) {
         failures.push(`yt-dlp: ${err.message}`);
     }
@@ -696,8 +734,23 @@ async function resolveAudioUrl(videoId) {
 // googlevideo en pedazos. Devuelve { status, headers, body (Readable o null),
 // abort }. El primer pedazo se pide antes de responder: si la URL guardada
 // venció (403, o la IP del proxy cambió), se resuelve una nueva una sola vez.
+function openAudioFile(entry, rangeHeader) {
+    const total = entry.contentLength;
+    const range = parseRange(rangeHeader, total);
+    if (range === 'invalid') {
+        return { status: 416, headers: { 'content-range': `bytes */${total}` }, body: null, mimeType: entry.mimeType, abort() {} };
+    }
+    const start = range ? range.start : 0;
+    const end = range ? range.end : total - 1;
+    const body = fs.createReadStream(entry.file, { start, end });
+    const headers = { 'content-length': String(end - start + 1), 'accept-ranges': 'bytes' };
+    if (range) headers['content-range'] = `bytes ${start}-${end}/${total}`;
+    return { status: range ? 206 : 200, headers, body, mimeType: entry.mimeType, abort: () => body.destroy() };
+}
+
 async function openAudioStream(videoId, rangeHeader) {
     let entry = await resolveAudioUrl(videoId);
+    if (entry.file) return openAudioFile(entry, rangeHeader);
     for (let attempt = 0; ; attempt++) {
         const total = entry.contentLength;
         const range = parseRange(rangeHeader, total);
@@ -717,8 +770,9 @@ async function openAudioStream(videoId, rangeHeader) {
         if (!first.ok) {
             await discard(first);
             if (attempt === 0) {
-                audioUrlCache.delete(videoId);
+                forgetAudio(videoId);
                 entry = await resolveAudioUrl(videoId);
+                if (entry.file) return openAudioFile(entry, rangeHeader);
                 continue;
             }
             throw new MusicStreamError(`googlevideo respondió ${first.status} (cliente ${entry.client})`);
@@ -755,5 +809,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS, isIpFailure, isNetworkError, pickYtDlpFormat, entryFromYtDlpFormat, configuredProxies },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS, isIpFailure, isNetworkError, ytDlpFormatSelector, downloadWithYtDlp, AUDIO_DIR, configuredProxies },
 };

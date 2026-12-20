@@ -22,6 +22,7 @@
 // dinámico (funciona en cualquier Node >= 18, sin depender de require(esm)).
 const vm = require('vm');
 const crypto = require('crypto');
+const { Readable } = require('stream');
 
 // Canciones de más de 10 minutos casi siempre son mixes o "1 hora de...":
 // una sola ocuparía todo el directo. Directos en vivo (duración 0) tampoco.
@@ -199,11 +200,14 @@ function parseCookies(raw) {
     return pairs.join('; ');
 }
 
+let ytLib = null; // módulo youtubei.js ya cargado (para Constants)
 let clientPromise = null;
 let clientCreatedAt = 0;
 
 async function createClient() {
-    const { Innertube, Platform, UniversalCache, Log } = await import('youtubei.js');
+    const lib = await import('youtubei.js');
+    ytLib = lib;
+    const { Innertube, Platform, UniversalCache, Log } = lib;
     Platform.shim.eval = evaluatePlayerScript;
     // El parser imprime trazas enormes cada vez que YouTube estrena un nodo
     // que la librería no conoce; no afectan al resultado y ensucian los logs.
@@ -326,9 +330,34 @@ function cachedAudioUrl(videoId) {
     return entry;
 }
 
-// Formato de audio: Opus en WebM primero (cualquier Chromium lo reproduce,
-// incluida la fuente de navegador de OBS) y, si no hay, AAC en MP4.
+// Calidad del audio: el ancho de banda pasa dos veces (proxy -> servidor ->
+// navegador), así que no se usa el mejor formato (~160 kbps, 4-5 MB por
+// canción) sino el más liviano que llegue a esta tasa: Opus a ~70 kbps suena
+// bien para música de fondo y deja la canción en 1.5-2 MB. MUSIC_AUDIO_KBPS
+// lo cambia (por ejemplo 160 para la mejor calidad).
+function targetBitrate() {
+    const kbps = Number(process.env.MUSIC_AUDIO_KBPS);
+    return (Number.isFinite(kbps) && kbps > 0 ? kbps : 64) * 1000;
+}
+
+// De una lista de formatos solo de audio, el más liviano que llegue a la tasa
+// objetivo; si ninguno llega, el de mayor tasa. Opus en WebM primero
+// (cualquier Chromium lo reproduce, incluida la fuente de navegador de OBS) y,
+// si no hay, AAC en MP4.
+function pickAudioFormat(formats, target = targetBitrate()) {
+    const audioOnly = (formats || []).filter((f) => f && f.has_audio && !f.has_video && Number(f.bitrate) > 0);
+    for (const container of ['audio/webm', 'audio/mp4']) {
+        const list = audioOnly.filter((f) => String(f.mime_type || '').startsWith(container))
+            .sort((a, b) => Number(a.bitrate) - Number(b.bitrate));
+        if (!list.length) continue;
+        return list.find((f) => Number(f.bitrate) >= target) || list[list.length - 1];
+    }
+    return null;
+}
+
 function chooseAudioFormat(info) {
+    const picked = pickAudioFormat(info?.streaming_data?.adaptive_formats);
+    if (picked) return picked;
     for (const format of ['webm', 'mp4']) {
         try {
             return info.chooseFormat({ type: 'audio', quality: 'best', format });
@@ -337,13 +366,73 @@ function chooseAudioFormat(info) {
     return null;
 }
 
-// ¿La URL sirve de verdad? Un solo byte alcanza para saber si googlevideo la
-// acepta o responde 403 (cliente que exige PO token).
-async function probeAudioUrl(url) {
-    const doFetch = getFetch();
-    const res = await doFetch(url, { headers: { Range: 'bytes=0-0' } });
+// Descarga igual que youtubei.js (FormatUtils.download): con el parámetro
+// &range= en la URL y no con la cabecera Range, en pedazos de 10 MB, con las
+// cabeceras de youtube.com y el User-Agent del cliente que resolvió la URL.
+// googlevideo acepta un byte pedido con la cabecera Range, pero rechaza (403)
+// la descarga real hecha así.
+const CHUNK_BYTES = 10 * 1024 * 1024;
+const FALLBACK_STREAM_HEADERS = { accept: '*/*', origin: 'https://www.youtube.com', referer: 'https://www.youtube.com' };
+const DESKTOP_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function streamUserAgent(client) {
+    return ytLib?.Constants?.CLIENTS?.[client]?.USER_AGENT || DESKTOP_USER_AGENT;
+}
+
+function randomCpn() {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    let out = '';
+    for (const b of crypto.randomBytes(16)) out += alphabet[b % alphabet.length];
+    return out;
+}
+
+// Tamaño total: el del formato o, si no vino, el `clen` de la propia URL.
+function contentLengthOf(format, url) {
+    const fromFormat = Number(format?.content_length);
+    if (Number.isFinite(fromFormat) && fromFormat > 0) return fromFormat;
+    try {
+        const clen = Number(new URL(url).searchParams.get('clen'));
+        return Number.isFinite(clen) && clen > 0 ? clen : null;
+    } catch {
+        return null;
+    }
+}
+
+function fetchChunk(entry, start, end, signal) {
+    const headers = { ...(ytLib?.Constants?.STREAM_HEADERS || FALLBACK_STREAM_HEADERS), 'user-agent': entry.userAgent };
+    return getFetch()(`${entry.url}&cpn=${entry.cpn}&range=${start}-${end}`, { headers, signal });
+}
+
+async function discard(res) {
     try { await res.body?.cancel(); } catch { /* nada que cerrar */ }
+}
+
+// ¿La URL sirve de verdad? Se pide el primer KB igual que en la descarga
+// real: si googlevideo lo rechaza (cliente que exige PO token, User-Agent que
+// no cuadra), se prueba el siguiente cliente.
+async function probeAudioUrl(entry) {
+    const res = await fetchChunk(entry, 0, Math.min(1023, entry.contentLength - 1));
+    await discard(res);
     return res.ok;
+}
+
+// Cabecera Range del navegador -> { start, end } dentro de [0, total), null si
+// no pidió rango, o 'invalid' si el rango no se puede servir (416).
+function parseRange(header, total) {
+    if (!header) return null;
+    const match = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+    if (!match || (!match[1] && !match[2])) return 'invalid';
+    let start;
+    let end;
+    if (!match[1]) {
+        start = Math.max(0, total - Number(match[2]));
+        end = total - 1;
+    } else {
+        start = Number(match[1]);
+        end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+    }
+    if (start >= total || start > end) return 'invalid';
+    return { start, end };
 }
 
 // "Sign in to confirm you're not a bot": YouTube desconfía de la IP.
@@ -372,18 +461,24 @@ async function tryResolveAudioUrl(videoId) {
                 continue;
             }
             const url = await format.decipher(yt.session.player);
-            if (!url || !(await probeAudioUrl(url))) {
+            const contentLength = url ? contentLengthOf(format, url) : null;
+            if (!url || !contentLength) {
+                failures.push(`${client}: URL de audio incompleta`);
+                continue;
+            }
+            const entry = {
+                url,
+                client,
+                userAgent: streamUserAgent(client),
+                cpn: randomCpn(),
+                mimeType: String(format.mime_type || 'audio/webm').split(';')[0],
+                contentLength,
+            };
+            if (!(await probeAudioUrl(entry))) {
                 failures.push(`${client}: googlevideo rechazó la URL`);
                 continue;
             }
-            return {
-                entry: {
-                    url,
-                    mimeType: String(format.mime_type || 'audio/webm').split(';')[0],
-                    contentLength: Number(format.content_length) || null,
-                },
-                failures,
-            };
+            return { entry, failures };
         } catch (err) {
             failures.push(`${client}: ${err.message}`);
         }
@@ -419,25 +514,59 @@ async function resolveAudioUrl(videoId) {
     throw new MusicStreamError(`No se pudo obtener el audio de ${videoId} (${failures.join(' | ')})`);
 }
 
-// Pide el audio a googlevideo reenviando el Range del navegador. Devuelve la
-// Response de fetch tal cual (el llamador copia status y cabeceras). Si la
-// URL guardada venció (403), se resuelve una nueva una sola vez.
-async function openAudioStream(videoId, range) {
+// Sirve el rango que pidió el navegador (o el archivo entero) bajándolo de
+// googlevideo en pedazos. Devuelve { status, headers, body (Readable o null),
+// abort }. El primer pedazo se pide antes de responder: si la URL guardada
+// venció (403, o la IP del proxy cambió), se resuelve una nueva una sola vez.
+async function openAudioStream(videoId, rangeHeader) {
     let entry = await resolveAudioUrl(videoId);
-    const doFetch = getFetch();
-    const headers = range ? { Range: range } : {};
-    let res = await doFetch(entry.url, { headers });
-    if (res.status === 403) {
-        try { await res.body?.cancel(); } catch { /* nada que cerrar */ }
-        audioUrlCache.delete(videoId);
-        entry = await resolveAudioUrl(videoId);
-        res = await doFetch(entry.url, { headers });
+    for (let attempt = 0; ; attempt++) {
+        const total = entry.contentLength;
+        const range = parseRange(rangeHeader, total);
+        if (range === 'invalid') {
+            return { status: 416, headers: { 'content-range': `bytes */${total}` }, body: null, mimeType: entry.mimeType, abort() {} };
+        }
+        const start = range ? range.start : 0;
+        const end = range ? range.end : total - 1;
+        const controller = new AbortController();
+        const firstEnd = Math.min(end, start + CHUNK_BYTES - 1);
+        let first;
+        try {
+            first = await fetchChunk(entry, start, firstEnd, controller.signal);
+        } catch (err) {
+            throw new MusicStreamError(`googlevideo no respondió: ${err.message}`);
+        }
+        if (!first.ok) {
+            await discard(first);
+            if (attempt === 0) {
+                audioUrlCache.delete(videoId);
+                entry = await resolveAudioUrl(videoId);
+                continue;
+            }
+            throw new MusicStreamError(`googlevideo respondió ${first.status} (cliente ${entry.client})`);
+        }
+        const current = entry;
+        async function* chunks() {
+            for await (const part of first.body) yield Buffer.from(part);
+            for (let pos = firstEnd + 1; pos <= end; pos += CHUNK_BYTES) {
+                const res = await fetchChunk(current, pos, Math.min(end, pos + CHUNK_BYTES - 1), controller.signal);
+                if (!res.ok) {
+                    await discard(res);
+                    throw new MusicStreamError(`googlevideo respondió ${res.status} a mitad de la canción`);
+                }
+                for await (const part of res.body) yield Buffer.from(part);
+            }
+        }
+        const headers = { 'content-length': String(end - start + 1), 'accept-ranges': 'bytes' };
+        if (range) headers['content-range'] = `bytes ${start}-${end}/${total}`;
+        return {
+            status: range ? 206 : 200,
+            headers,
+            body: Readable.from(chunks(), { objectMode: false }),
+            mimeType: entry.mimeType,
+            abort: () => controller.abort(),
+        };
     }
-    if (!res.ok) {
-        try { await res.body?.cancel(); } catch { /* nada que cerrar */ }
-        throw new MusicStreamError(`googlevideo respondió ${res.status}`);
-    }
-    return { response: res, mimeType: entry.mimeType };
 }
 
 module.exports = {
@@ -448,5 +577,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat },
 };

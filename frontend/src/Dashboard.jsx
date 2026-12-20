@@ -30,7 +30,7 @@ const EVENT_GROUPS = [
       { id: 'alerts', label: 'Alertas', hint: 'Imagen, sonido y texto cuando llega un regalo' },
       { id: 'tts', label: 'TTS', hint: 'Lee el chat en voz alta' },
       { id: 'chat', label: 'Chat', hint: 'El chat de tu directo como overlay de OBS' },
-      { id: 'spotify', label: 'Spotify', hint: 'Cola de canciones para tu directo' },
+      { id: 'spotify', label: 'Música', hint: 'Tu chat pide canciones con !play' },
     ],
   },
   {
@@ -210,7 +210,7 @@ export default function Dashboard({
         <div className="w-full max-w-5xl theme-surface-featured p-5 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="text-lg font-bold text-white">Desbloquea todo tu panel</h2>
-            <p className="tkc-hint mt-1 max-w-lg">Juegos con regalos, alertas, TTS del chat, Spotify y overlays para OBS. Pruébalo gratis, sin pagar nada.</p>
+            <p className="tkc-hint mt-1 max-w-lg">Juegos con regalos, alertas, TTS del chat, música con !play y overlays para OBS. Pruébalo gratis, sin pagar nada.</p>
           </div>
           <div className="flex flex-col items-stretch sm:items-end gap-1 flex-shrink-0">
             <button type="button" onClick={() => onGoSection('membership')} className="theme-btn-primary theme-btn-lg font-bold">

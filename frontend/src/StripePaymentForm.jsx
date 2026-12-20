@@ -23,7 +23,7 @@ const GUEST_PENDING_MESSAGE = 'Tu pago quedó pendiente de confirmación. Cuando
 // `credits`: recarga de créditos, { amountCents, currency: 'mxn' | 'usd' } tal
 // como la escribió el comprador (ver CreditsTopup.jsx); el servidor la cobra
 // en pesos. Se confirma igual que una compra con sesión.
-export default function StripePaymentForm({ planType, diceTier, spotifyAddon, policyAcceptedAt, trial = false, guestAlias, credits, onSuccess, onCancel }) {
+export default function StripePaymentForm({ planType, diceTier, policyAcceptedAt, trial = false, guestAlias, credits, onSuccess, onCancel }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [pending, setPending] = useState(false);
@@ -91,8 +91,7 @@ export default function StripePaymentForm({ planType, diceTier, spotifyAddon, po
           : await fetch(`${backendUrl()}/api/payments/stripe/checkout-session`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...authHeaders() },
-            // spotifyAddon solo viaja al comprar el complemento (ver Membership.jsx).
-            body: JSON.stringify({ planType, diceTier, spotifyAddon: spotifyAddon ? true : undefined, trial: trial || undefined, policyAcceptedAt }),
+            body: JSON.stringify({ planType, diceTier, trial: trial || undefined, policyAcceptedAt }),
           });
         data = await res.json();
       } catch {

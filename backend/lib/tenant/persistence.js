@@ -1,10 +1,8 @@
-// Ajustes guardados en la base de datos (tema, overlays, Spotify, TTS, Objetivo).
+// Ajustes guardados en la base de datos (tema, overlays, música, TTS, Objetivo).
 // Métodos de Tenant (se agregan a su prototipo en tenant.js) -- movidos tal
 // cual estaban, sin cambios de lógica.
 const db = require('../../db');
-const {
-    SPOTIFY_QUEUE_DISPLAY_SIZE_DEFAULT,
-} = require('../../lib/tenantHelpers');
+const { sanitizeMusicSettings } = require('./music');
 const {
     VALID_THEME_STYLES,
     VALID_THEME_ACCENTS,
@@ -17,7 +15,7 @@ const { sanitizeEventSettings } = require('../../lib/eventSettings');
 
 module.exports = {
     // ==========================================
-    // AJUSTES PERSISTIDOS (tema, personalización de overlays, Spotify, TTS)
+    // AJUSTES PERSISTIDOS (tema, personalización de overlays, música, TTS)
     // ==========================================
     // Se llama una sola vez por Tenant (ver attachSocket, que SÍ espera a
     // que esto termine antes de sincronizar al cliente que se conectó —
@@ -47,16 +45,10 @@ module.exports = {
             if (license.overlay_customization) {
                 this.overlayCustomization = sanitizeOverlayCustomization(license.overlay_customization);
             }
+            // Los ajustes de !play siguen en la columna spotify_settings (de
+            // cuando la música era con Spotify): mismos campos, más `volume`.
             if (license.spotify_settings) {
-                const s = license.spotify_settings;
-                this.spotifySettings = {
-                    enabled: s.enabled !== undefined ? Boolean(s.enabled) : this.spotifySettings.enabled,
-                    allUsers: Boolean(s.allUsers),
-                    moderators: s.moderators !== undefined ? Boolean(s.moderators) : this.spotifySettings.moderators,
-                    fanMembers: Boolean(s.fanMembers),
-                    minFanLevel: Math.max(1, Math.min(50, Number(s.minFanLevel) || 1)),
-                    maxQueueSize: Math.max(1, Math.min(20, Number(s.maxQueueSize) || SPOTIFY_QUEUE_DISPLAY_SIZE_DEFAULT)),
-                };
+                this.musicSettings = sanitizeMusicSettings(license.spotify_settings, this.musicSettings);
             }
             if (license.chat_settings) {
                 this.chatSettings = sanitizeChatSettings(license.chat_settings, this.chatSettings);
@@ -92,7 +84,7 @@ module.exports = {
                     console.log(`[${this.logId}] [OBJETIVO] Progreso restaurado tras el reinicio: ${this.goalState.current}/${this.goalState.target}.`);
                 }
             }
-            // Juegos activos, rankings y cola de Spotify de antes del reinicio
+            // Juegos activos, rankings y cola de música de antes del reinicio
             // (ver runtimeState.js): restaurados en pausa.
             if (license.runtime_state) this.restoreRuntimeState(license.runtime_state);
             if (license.goal_settings) {

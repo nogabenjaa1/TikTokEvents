@@ -1,0 +1,269 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+// !play with YouTube: anyone can ask for a song (trial included), the server keeps the clock of what plays, and
+// the panel or the overlay only follows it. YouTube itself is stubbed here: these tests never reach the network.
+
+const queueLib = require('./lib/musicQueue');
+const { MAX_PENDING_PER_USER, END_GRACE_MS, MUSIC_QUEUE_INTERNAL_CAP } = queueLib;
+
+// ── Pure queue helpers ─────────────────────────────
+
+const song = (n, extra = {}) => ({ videoId: `vid${n}`, title: `Song ${n}`, artist: 'Artist', albumArt: '', durationSec: 180, ...extra });
+
+test('a track keeps its progress across a pause and resumes where it was', () => {
+  const request = queueLib.createMusicRequest({ id: 1, song: song(1), username: 'ana', now: 0 });
+  let np = queueLib.startTrack(request, { now: 1000, streamToken: 't' });
+  assert.equal(queueLib.elapsedMs(np, 31_000), 30_000);
+  np = queueLib.pauseTrack(np, 31_000);
+  assert.equal(queueLib.elapsedMs(np, 999_999), 30_000, 'paused: the clock stops');
+  np = queueLib.resumeTrack(np, 100_000);
+  assert.equal(queueLib.elapsedMs(np, 110_000), 40_000);
+  assert.equal(queueLib.remainingMs(np, 110_000), 180_000 + END_GRACE_MS - 40_000);
+});
+
+test('each viewer can have a few songs waiting, and the queue has a ceiling', () => {
+  const queue = Array.from({ length: MAX_PENDING_PER_USER }, (_, i) => queueLib.createMusicRequest({ id: i, song: song(i), username: 'ana' }));
+  assert.equal(queueLib.requestLimitError({ queue, username: 'ana' }), 'user_limit');
+  assert.equal(queueLib.requestLimitError({ queue, username: 'bob' }), null);
+  const full = Array.from({ length: MUSIC_QUEUE_INTERNAL_CAP }, (_, i) => queueLib.createMusicRequest({ id: i, song: song(i), username: `u${i}` }));
+  assert.equal(queueLib.requestLimitError({ queue: full, username: 'new' }), 'queue_full');
+});
+
+test('the same video is not queued twice, playing or waiting', () => {
+  const queue = [queueLib.createMusicRequest({ id: 1, song: song(1), username: 'ana' })];
+  const nowPlaying = { videoId: 'vid9' };
+  assert.equal(queueLib.isAlreadyQueued({ queue, nowPlaying, videoId: 'vid1' }), true);
+  assert.equal(queueLib.isAlreadyQueued({ queue, nowPlaying, videoId: 'vid9' }), true);
+  assert.equal(queueLib.isAlreadyQueued({ queue, nowPlaying, videoId: 'vid2' }), false);
+});
+
+// ── YouTube result mapping ─────────────────────────
+
+const { _internal: yt } = require('./youtubeMusic');
+
+test('YouTube Music songs and plain videos map to the same shape, with the smallest thumbnail', () => {
+  const fromMusic = yt.fromMusicItem({
+    id: 'abc', title: 'Despacito', artists: [{ name: 'Luis Fonsi' }, { name: 'Daddy Yankee' }], duration: { seconds: 229 },
+    thumbnails: [{ url: 'big', width: 544 }, { url: 'small', width: 60 }],
+  });
+  assert.deepEqual(fromMusic, { videoId: 'abc', title: 'Despacito', artist: 'Luis Fonsi, Daddy Yankee', durationSec: 229, albumArt: 'small' });
+  const fromVideo = yt.fromVideo({ video_id: 'xyz', title: { text: 'Song' }, author: { name: 'Channel' }, duration: { seconds: 200 }, thumbnails: [{ url: 'a', width: 120 }] });
+  assert.deepEqual(fromVideo, { videoId: 'xyz', title: 'Song', artist: 'Channel', durationSec: 200, albumArt: 'a' });
+});
+
+test('live streams and hour-long mixes are skipped', () => {
+  assert.equal(yt.fromVideo({ video_id: 'live', title: 'x', duration: { seconds: 0 }, is_live: true }), null);
+  assert.equal(yt.fromVideo({ video_id: 'mix', title: 'x', duration: { seconds: 3600 } }), null);
+  assert.equal(yt.fromMusicItem({ id: 'nodur', title: 'x' }), null);
+});
+
+test('the player script runs in its own context and only returns what the decipher asked for', () => {
+  const script = { output: 'var exportedVars = {}; function process(n, sp, s) { return { n: n + "!", sig: typeof require + "/" + typeof globalThis.process }; }' };
+  const result = yt.evaluatePlayerScript(script, { n: 'abc' });
+  assert.equal(result.n, 'abc!');
+  assert.equal(result.sig, 'undefined/function', 'no require from the server; `process` there is only the script function');
+  assert.throws(() => yt.evaluatePlayerScript({ output: 'function process(){ while(true){} }' }, {}), /timed out/);
+});
+
+// ── Tenant: commands, queue and clock ──────────────
+
+function loadMusicModule({ searchSong, resolveAudioUrl }) {
+  const saved = [];
+  const stubs = {
+    db: { setMusicSettings: async (id, settings) => { saved.push(settings); } },
+    auth: { signMusicStreamToken: (licenseId, videoId) => `pass-${licenseId}-${videoId}` },
+    youtubeMusic: { searchSong, resolveAudioUrl },
+  };
+  const context = {
+    module: { exports: {} },
+    require: (name) => {
+      if (name.endsWith('/db')) return stubs.db;
+      if (name.endsWith('/auth')) return stubs.auth;
+      if (name.endsWith('/youtubeMusic')) return stubs.youtubeMusic;
+      if (name.endsWith('/musicQueue')) return queueLib;
+      throw new Error(`unexpected require ${name}`);
+    },
+    console: { log() {}, error() {}, warn() {} },
+    setTimeout, clearTimeout, Date, Math, Number, Boolean, String, JSON, Error, encodeURIComponent,
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./lib/tenant/music'), 'utf8'), context);
+  return { proto: context.module.exports, saved };
+}
+
+function makeTenant(options = {}) {
+  const resolved = [];
+  const { proto, saved } = loadMusicModule({
+    searchSong: options.searchSong || (async (query) => song(query.replace(/\D/g, '') || 0, { title: query })),
+    resolveAudioUrl: options.resolveAudioUrl || (async (videoId) => { resolved.push(videoId); return { url: 'https://g/x' }; }),
+  });
+  const tenant = Object.create(proto);
+  const events = [];
+  tenant.licenseId = 'lic';
+  tenant.logId = 'test';
+  tenant.broadcast = { emit: (name, payload) => events.push({ name, payload }) };
+  tenant.initMusicState();
+  tenant.musicSettings.allUsers = true;
+  return { tenant, events, saved, resolved, lastState: () => {
+    // Objects built inside the vm context are from another realm: compare plain copies.
+    const payload = events.filter((e) => e.name === 'music_queue_update').at(-1)?.payload;
+    return payload && JSON.parse(JSON.stringify(payload));
+  } };
+}
+
+const viewer = (uniqueId, extra = {}) => ({ uniqueId, ...extra });
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('the first !play starts playing right away; the next ones wait in line', async () => {
+  const { tenant, lastState } = makeTenant();
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  tenant.processPlayCommand('!play song 2', viewer('bob'), {});
+  await flush();
+  const state = lastState();
+  assert.equal(state.nowPlaying.title, 'song 1');
+  assert.equal(state.nowPlaying.requestedBy, 'ana');
+  assert.equal(state.nowPlaying.streamPath, '/api/music/stream/pass-lic-vid1');
+  assert.deepEqual(state.queue.map((s) => s.title), ['song 2']);
+  tenant.stopMusic();
+});
+
+test('!skip moves to the next song, and with nothing left the player goes quiet', async () => {
+  const { tenant, lastState } = makeTenant();
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  tenant.processPlayCommand('!play song 2', viewer('bob'), {});
+  await flush();
+  tenant.processPlayCommand('!skip', viewer('carla'), {});
+  await flush();
+  assert.equal(lastState().nowPlaying.title, 'song 2');
+  tenant.processPlayCommand('!skip', viewer('carla'), {});
+  await flush();
+  assert.equal(lastState().nowPlaying, null);
+  assert.deepEqual(lastState().queue, []);
+});
+
+test('!revoke takes out only your own requests, and skips your song if it is the one playing', async () => {
+  const { tenant, lastState } = makeTenant();
+  for (const [user, n] of [['ana', 1], ['bob', 2], ['ana', 3], ['carla', 4]]) {
+    tenant.processPlayCommand(`!play song ${n}`, viewer(user), {});
+    await flush();
+  }
+  tenant.processPlayCommand('!revoke', viewer('ana'), {});
+  await flush();
+  assert.equal(lastState().nowPlaying.title, 'song 2', 'ana\'s song was playing: it is skipped');
+  assert.deepEqual(lastState().queue.map((s) => s.requestedBy), ['carla']);
+  tenant.stopMusic();
+});
+
+test('permissions, the off switch and the per-viewer limit are enforced on the server', async () => {
+  const { tenant, lastState } = makeTenant();
+  tenant.musicSettings = { ...tenant.musicSettings, allUsers: false, moderators: true, fanMembers: false };
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  assert.equal(lastState(), undefined, 'a regular viewer cannot ask');
+  tenant.processPlayCommand('!play song 1', viewer('mod', { isModerator: true }), {});
+  await flush();
+  assert.equal(lastState().nowPlaying.title, 'song 1');
+
+  tenant.musicSettings.enabled = false;
+  tenant.processPlayCommand('!play song 2', viewer('mod', { isModerator: true }), {});
+  await flush();
+  assert.deepEqual(lastState().queue, [], 'off means off, even for moderators');
+
+  tenant.musicSettings = { ...tenant.musicSettings, enabled: true, allUsers: true };
+  for (let n = 10; n < 10 + MAX_PENDING_PER_USER + 2; n++) {
+    tenant.processPlayCommand(`!play song ${n}`, viewer('spammer'), {});
+    await flush();
+  }
+  assert.equal(lastState().queue.filter((s) => s.requestedBy === 'spammer').length, MAX_PENDING_PER_USER);
+  tenant.stopMusic();
+});
+
+test('a song YouTube will not play is skipped with a notice to the panel, never to the chat', async () => {
+  const { tenant, events, lastState } = makeTenant({
+    resolveAudioUrl: async (videoId) => { if (videoId === 'vid1') throw new Error('blocked'); return { url: 'ok' }; },
+  });
+  tenant.musicState.queue.push(
+    queueLib.createMusicRequest({ id: 1, song: song(1), username: 'ana' }),
+    queueLib.createMusicRequest({ id: 2, song: song(2), username: 'bob' }),
+  );
+  await tenant.playNextSong();
+  assert.equal(lastState().nowPlaying.videoId, 'vid2');
+  const notice = events.find((e) => e.name === 'music_error');
+  assert.match(notice.payload.message, /Song 1.*no se pudo reproducir/);
+  tenant.stopMusic();
+});
+
+test('a song that is not found tells the panel who asked for what', async () => {
+  const { tenant, events } = makeTenant({ searchSong: async () => null });
+  tenant.processPlayCommand('!play nada que ver', viewer('ana'), {});
+  await flush();
+  assert.match(events.find((e) => e.name === 'music_error').payload.message, /@ana pidió "nada que ver"/);
+});
+
+test('when the song ends the server moves on by itself', async () => {
+  const { tenant, lastState } = makeTenant({ searchSong: async (q) => song(q.replace(/\D/g, ''), { durationSec: 0.01 }) });
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  tenant.processPlayCommand('!play song 2', viewer('bob'), {});
+  await flush();
+  assert.equal(lastState().nowPlaying.videoId, 'vid1');
+  await new Promise((resolve) => setTimeout(resolve, END_GRACE_MS + 200));
+  assert.equal(lastState().nowPlaying.videoId, 'vid2');
+  tenant.stopMusic();
+});
+
+test('a playback error only skips the song it was about, even if several players report it', async () => {
+  const { tenant, lastState } = makeTenant();
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  tenant.processPlayCommand('!play song 2', viewer('bob'), {});
+  await flush();
+  const handlers = {};
+  tenant.registerMusicHandlers({ authMethod: 'licenseKey', on: (name, fn) => { handlers[name] = fn; } });
+  const failedId = lastState().nowPlaying.id;
+  handlers.music_playback_error(failedId);
+  await flush();
+  handlers.music_playback_error(failedId); // a second overlay, late
+  await flush();
+  assert.equal(lastState().nowPlaying.videoId, 'vid2');
+  tenant.stopMusic();
+});
+
+test('only the panel can control playback; an OBS overlay key cannot skip, pause or change settings', async () => {
+  const { tenant, lastState, saved } = makeTenant();
+  tenant.processPlayCommand('!play song 1', viewer('ana'), {});
+  await flush();
+  const overlay = {};
+  tenant.registerMusicHandlers({ authMethod: 'licenseKey', on: (name, fn) => { overlay[name] = fn; } });
+  overlay.music_skip();
+  overlay.music_pause();
+  overlay.clear_music_queue();
+  overlay.update_music_settings({ volume: 5 });
+  await flush();
+  assert.equal(lastState().nowPlaying.videoId, 'vid1');
+  assert.equal(lastState().nowPlaying.paused, false);
+  assert.equal(saved.length, 0);
+
+  const panel = {};
+  tenant.registerMusicHandlers({ authMethod: 'jwt', on: (name, fn) => { panel[name] = fn; } });
+  panel.music_pause();
+  assert.equal(lastState().nowPlaying.paused, true);
+  panel.music_resume();
+  assert.equal(lastState().nowPlaying.paused, false);
+  panel.update_music_settings({ volume: 250, maxQueueSize: 0, minFanLevel: 99 });
+  assert.equal(saved.at(-1).volume, 100, 'kept within range');
+  assert.equal(saved.at(-1).minFanLevel, 50);
+  assert.equal(lastState().volume, 100);
+  tenant.stopMusic();
+});
+
+test('settings saved while the music was Spotify still load, with a default volume', () => {
+  const { proto } = loadMusicModule({ searchSong: async () => null, resolveAudioUrl: async () => ({}) });
+  const legacy = { enabled: false, allUsers: true, moderators: false, fanMembers: true, minFanLevel: 7, maxQueueSize: 5 };
+  const result = proto.sanitizeMusicSettings(legacy, proto.defaultMusicSettings());
+  assert.deepEqual({ ...result }, { ...legacy, volume: 50 });
+});

@@ -24,6 +24,8 @@
     "stripe": "^22.6.2",
     "tiktok-live-connector": "^2.1.1-beta1",
     "tiktok-live-connector-v1": "npm:tiktok-live-connector@1.2.3",
+    "undici": "^7.30.5",
+    "youtubei.js": "^18.3.0",
     "yt-dlp-wrap-plus": "^2.5.0"
   },
   "overrides": {

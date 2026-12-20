@@ -18,7 +18,7 @@ export const OVERLAY_CUSTOMIZE_LABELS = {
   taptap: 'Top Tap-Tap',
   gifter: 'Top Gifter',
   extensible: 'Modo Extensible',
-  musicqueue: 'Cola de Spotify',
+  musicqueue: 'Cola de música',
   // Pedido explicito: el texto opcional de las Alertas usa esta MISMA
   // personalizacion (color/degradado/arcoíris + tamaño) que el resto de
   // los overlays -- "background" no aplica acá (una alerta nunca tiene
@@ -258,7 +258,7 @@ function lightInkVars() {
 
 // Fondo de un overlay (marco completo en King/Zub/Elim/Ruleta/Colores/
 // Extensible, o cada fila individual en Top Tap-Tap/Top Gifter/Cola de
-// Spotify — ver comentario en Overlay.jsx sobre por qué esos tres no tienen
+// música — ver comentario en Overlay.jsx sobre por qué esos tres no tienen
 // marco propio). `fallbackVar` es el color que ya usaba ese elemento ANTES
 // de que existiera esta personalización (`--surface-bg` para marcos,
 // `--surface-bg-alt` para filas) — con `type: 'solid'` (el default) el
@@ -314,7 +314,7 @@ function backgroundOnlyStyle(entry, fallbackVar) {
 }
 
 // Con un degradado oscuro, el MISMO elemento que lleva el fondo (el marco
-// del overlay, o cada fila en los rankings, el chat y la cola de Spotify)
+// del overlay, o cada fila en los rankings, el chat y la cola de música)
 // pasa a tinta clara: así cambia lo que está encima del degradado y no un
 // título que queda fuera de las filas, directo sobre la escena de OBS.
 export function resolveBackgroundStyle(entry, fallbackVar = 'var(--surface-bg)') {

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const crypto = require('node:crypto');
 
 // Licenses created or regenerated from the admin panel: the key format (alias-tier-hash, like the trial and
-// purchase keys) and the optional Spotify add-on. The routes are registered from server.js against stubs, the
+// purchase keys). The routes are registered from server.js against stubs, the
 // same way the other test files do it; auth.js is the real module.
 
 // auth.js reads two secrets and the database when it loads: provide them first.
@@ -95,25 +95,12 @@ test('licenses created from the panel get an alias-tier-hash key, with the tier 
   }
 });
 
-test('a license can be created with the Spotify add-on (a Monthly, for instance); it is off unless asked for', async () => {
-  const withAddon = adminRoutes();
-  const created = await withAddon.call('/api/licenses', { body: { username: 'mensual', licenseType: 'month', spotifyAddon: true } });
+test('the Spotify add-on is no longer offered when creating a license: the field is ignored', async () => {
+  const routes = adminRoutes();
+  const created = await routes.call('/api/licenses', { body: { username: 'mensual', licenseType: 'month', spotifyAddon: true } });
   assert.equal(created.statusCode, 200);
-  assert.equal(withAddon.events.inserted[0].spotifyAddon, true);
-  assert.equal(created.body.license.spotifyAddon, true);
-
-  for (const body of [{ username: 'a', licenseType: 'month' }, { username: 'a', licenseType: 'month', spotifyAddon: false }]) {
-    const plain = adminRoutes();
-    const res = await plain.call('/api/licenses', { body });
-    assert.equal(plain.events.inserted[0].spotifyAddon, false);
-    assert.equal(res.body.license.spotifyAddon, false);
-  }
-  for (const spotifyAddon of ['true', 1, null, {}]) {
-    const bad = adminRoutes();
-    const res = await bad.call('/api/licenses', { body: { username: 'a', licenseType: 'month', spotifyAddon } });
-    assert.equal(res.statusCode, 400, JSON.stringify(spotifyAddon));
-    assert.equal(bad.events.inserted.length, 0);
-  }
+  assert.ok(!routes.events.inserted[0].spotifyAddon, 'the license is created without the add-on');
+  assert.equal(created.body.license.spotifyAddon, undefined);
 });
 
 test('creating a license still validates the username, the type and the Color Says level', async () => {
@@ -162,7 +149,7 @@ test('creating and regenerating leave a line in the admin history: who, on which
   assert.deepEqual(events.audited.map((entry) => entry.action), ['license.create', 'license.regenerate_key']);
   assert.deepEqual(events.audited[0], {
     admin: 'notbenjaa1', action: 'license.create', target: { id: created.body.license.id, label: 'Novia' },
-    details: { licenseType: 'month', diceTier: 'regular', spotifyAddon: true },
+    details: { licenseType: 'month', diceTier: 'regular' },
   });
   assert.deepEqual(events.audited[1].target, { id: 'lic', label: 'novia' });
   const written = JSON.stringify(events.audited);

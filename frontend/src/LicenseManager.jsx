@@ -21,14 +21,11 @@ const DICE_TIERS = { regular: 'Regular', pro: 'PRO', vip: 'VIP', admin: 'Admin' 
 // Precios editables (pedido explicito: "Modificacion manual de precios de
 // licencias desde el panel de administracion") -- los 3 planes de venta
 // autoservicio (Mensual/Anual/Lifetime, ver backend/pricing.js
-// PLAN_PRICES_CENTS) y el complemento de Spotify (pago unico, tambien en
-// pricing.js: no es un plan, por eso /api/pricing lo manda aparte y aca se
-// junta con los planes para editarlo en la misma lista); los addons de Color
-// Says quedan afuera del pedido.
+// PLAN_PRICES_CENTS); los addons de Color Says quedan afuera del pedido.
 // `usd_rate` no es un precio: es el tipo de cambio (MX$ por 1 dólar) que usan
 // la referencia en dólares de los planes y la recarga de créditos. Se guarda
 // igual que un precio (centavos de MXN) y deja historial.
-const PRICING_PLAN_LABELS = { month: 'Mensual', annual: 'Anual', lifetime: 'Lifetime', spotify_addon: 'Complemento Spotify', usd_rate: '1 dólar (US$1) =' };
+const PRICING_PLAN_LABELS = { month: 'Mensual', annual: 'Anual', lifetime: 'Lifetime', usd_rate: '1 dólar (US$1) =' };
 const MIN_PRICE_MXN = 1; // piso pedido explicitamente: 1 peso
 
 const STATUS_FILTERS = [
@@ -119,9 +116,6 @@ export default function LicenseManager({ onSessionInvalid }) {
   const [username, setUsername] = useState('');
   const [licenseType, setLicenseType] = useState('week');
   const [diceTier, setDiceTier] = useState('regular');
-  // Complemento de Spotify de regalo al crear la licencia (ver backend/spotify.js:
-  // un Mensual solo tiene Spotify con el complemento).
-  const [spotifyAddon, setSpotifyAddon] = useState(false);
   // idle | loading | success | error: lo cuenta el botón con su forma (ver MorphButton).
   const [createStatus, setCreateStatus] = useState('idle');
   const creating = createStatus === 'loading' || createStatus === 'success';
@@ -218,10 +212,7 @@ export default function LicenseManager({ onSessionInvalid }) {
       const res = await fetch(`${backendUrl()}/api/pricing`);
       const data = await res.json();
       if (data.success) {
-        // El complemento de Spotify viaja aparte de los planes (ver
-        // PRICING_PLAN_LABELS): se junta aquí para editarlo con los demás.
         const all = { ...data.prices };
-        if (data.spotifyAddon != null) all.spotify_addon = data.spotifyAddon;
         if (data.usdRate != null) all.usd_rate = data.usdRate;
         setPrices(all);
         setPriceInputs(Object.fromEntries(Object.entries(all).map(([k, cents]) => [k, (cents / 100).toString()])));
@@ -290,7 +281,7 @@ export default function LicenseManager({ onSessionInvalid }) {
       const res = await fetch(`${backendUrl()}/api/licenses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ username: username.trim(), licenseType, diceTier, spotifyAddon: spotifyAddon ? true : undefined }),
+        body: JSON.stringify({ username: username.trim(), licenseType, diceTier }),
       });
       if (res.status === 401) { setCreateStatus('idle'); await handleUnauthorized(res); return; }
       const data = await res.json();
@@ -300,7 +291,6 @@ export default function LicenseManager({ onSessionInvalid }) {
       await wait(MORPH_SUCCESS_HOLD_MS);
       setNewKey({ key: data.key, username: data.license.username });
       setUsername('');
-      setSpotifyAddon(false);
       fetchLicenses({ quiet: true });
       setCreateStatus('idle');
     } catch (err) {
@@ -400,7 +390,6 @@ export default function LicenseManager({ onSessionInvalid }) {
     setEditingId(lic.id);
     setEditForm({
       multiDevice: !!lic.multiDevice,
-      spotifyAddon: !!lic.spotifyAddon,
       winBonus: !!lic.diceWinBonusUnlocked,
       diceTier: lic.diceTier || 'regular',
       renew: '',
@@ -413,7 +402,6 @@ export default function LicenseManager({ onSessionInvalid }) {
     if (editForm.renew) body.licenseType = editForm.renew;
     if (editForm.diceTier !== (lic.diceTier || 'regular')) body.diceTier = editForm.diceTier;
     if (editForm.multiDevice !== !!lic.multiDevice) body.multiDevice = editForm.multiDevice;
-    if (editForm.spotifyAddon !== !!lic.spotifyAddon) body.spotifyAddon = editForm.spotifyAddon;
     if (editForm.winBonus !== !!lic.diceWinBonusUnlocked) body.winBonus = editForm.winBonus;
     if (Object.keys(body).length === 0) { setEditingId(null); return; }
     if (body.multiDevice && !window.confirm(`¿Convertir la licencia de @${lic.username} en "todopoderosa"? Va a poder usarse en cualquier cantidad de dispositivos a la vez, sin restricciones.`)) return;
@@ -607,11 +595,6 @@ export default function LicenseManager({ onSessionInvalid }) {
             ))}
           </select>
         </div>
-        {/* Complemento de Spotify de regalo (o cobrado por fuera): la licencia
-            nace con acceso a Spotify aunque sea Mensual. Anual y Lifetime ya
-            lo incluyen, así que ahí no cambia nada. */}
-        <EditSwitch label="Complemento de Spotify" hint="Pago único. Sirve sobre todo para el plan Mensual: Anual y Lifetime ya lo incluyen."
-          checked={spotifyAddon} onChange={setSpotifyAddon} />
         <MorphButton type="submit" status={createStatus} loadingLabel="Creando la licencia…" disabled={!creating && !username.trim()}
           className="theme-btn-primary theme-btn-md font-black tracking-widest uppercase disabled:opacity-40 disabled:cursor-not-allowed">
           Crear licencia
@@ -627,8 +610,8 @@ export default function LicenseManager({ onSessionInvalid }) {
           <SkeletonRows count={3} label="Cargando precios…" />
         ) : (
           <div className="flex flex-col gap-2">
-            {/* En pantallas angostas la etiqueta (la más larga es "Complemento
-                Spotify") ocupa su propia línea y el campo se puede encoger
+            {/* En pantallas angostas la etiqueta (la más larga es "1 dólar
+                (US$1) =") ocupa su propia línea y el campo se puede encoger
                 (min-w-0): con el ancho fijo de antes el botón Guardar se salía
                 de la pantalla. */}
             {Object.keys(PRICING_PLAN_LABELS).map((planType) => (
@@ -739,7 +722,7 @@ export default function LicenseManager({ onSessionInvalid }) {
           return (
             <div key={lic.id} className={['theme-surface p-4 flex flex-col gap-1', leavingIds.has(lic.id) ? 'tkc-leaving' : '', flashId === lic.id ? 'tkc-flash' : ''].join(' ')}
               onAnimationEnd={(e) => { if (e.animationName === 'tkc-flash') setFlashId(null); }}>
-              {/* Con las insignias de Spotify el nombre puede llevar bastante texto:
+              {/* Con las insignias el nombre puede llevar bastante texto:
                   el grupo baja de línea (flex-wrap + min-w-0) en vez de empujar
                   la etiqueta de estado fuera de la tarjeta. */}
               <div className="flex items-center justify-between gap-2">
@@ -756,21 +739,6 @@ export default function LicenseManager({ onSessionInvalid }) {
                   @{lic.username} {lic.isAdmin && <span className="text-yellow-400 text-[10px] ml-1">ADMIN</span>}
                   {lic.multiDevice && <span className="text-emerald-400 text-[10px] ml-1">MULTI-DISPOSITIVO</span>}
                   {lic.diceWinBonusUnlocked && <span className="text-pink-400 text-[10px] ml-1">WIN BONUS</span>}
-                  {/* Quién tiene hoy cupo en la app de Spotify de la
-                      plataforma: es a quien hay que cargar en User
-                      Management del dashboard de Spotify (ver
-                      backend/spotify.js). El resto conecta con su propia app. */}
-                  {lic.spotifySharedSlot && <span className="text-green-400 text-[10px] ml-1">CUPO SPOTIFY</span>}
-                  {lic.spotifyAddon && <span className="text-green-400 text-[10px] ml-1">COMPLEMENTO</span>}
-                  {/* A qué cuenta de Spotify está vinculada. El tope de Spotify
-                      cuenta cuentas DISTINTAS: dos licencias con la misma cuenta
-                      valen un solo lugar, y aquí se ve quién la comparte. */}
-                  {lic.spotifyAccount && (
-                    <span className="text-green-400 text-[10px] ml-1">
-                      {lic.spotifyAccount.displayName || 'cuenta vinculada'}{lic.spotifyAccount.ownApp ? ' (app propia)' : ''}
-                      {lic.spotifyAccount.sharedWith?.length > 0 && ` · misma cuenta que ${lic.spotifyAccount.sharedWith.map(name => `@${name}`).join(', ')}`}
-                    </span>
-                  )}
                 </span>
                 <span key={status.id} className={`tkc-pop text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-md border shrink-0 ${status.className}`}>{status.label}</span>
               </div>
@@ -799,8 +767,6 @@ export default function LicenseManager({ onSessionInvalid }) {
                   <div className="flex flex-col gap-3">
                     <EditSwitch label="Multi-dispositivo" hint="Se puede usar en cualquier cantidad de dispositivos a la vez."
                       checked={editForm.multiDevice} onChange={v => setEditForm(f => ({ ...f, multiDevice: v }))} />
-                    <EditSwitch label="Complemento de Spotify" hint={lic.licenseType === 'month' || lic.licenseType === 'day' || lic.licenseType === 'week' || lic.licenseType === 'trial' ? 'Da acceso a Spotify a esta licencia sin que lo compre.' : 'Anual y Lifetime ya incluyen Spotify; se conserva si cambia de plan.'}
-                      checked={editForm.spotifyAddon} onChange={v => setEditForm(f => ({ ...f, spotifyAddon: v }))} />
                     <EditSwitch label="Win Bonus (Color Says)" hint="Excepción manual del bono de victoria."
                       checked={editForm.winBonus} onChange={v => setEditForm(f => ({ ...f, winBonus: v }))} />
                   </div>

@@ -36,7 +36,7 @@ export const AREA_TABS = {
 
 export const TAB_LABELS = {
   king: 'Rey del Trono', zub: 'Zubastinis', elim: 'Eliminación', roulette: 'Ruleta', versus: 'Versus', color: 'Color Says',
-  alerts: 'Alertas', tts: 'TTS', chat: 'Chat', spotify: 'Spotify',
+  alerts: 'Alertas', tts: 'TTS', chat: 'Chat', spotify: 'Música',
   extensible: 'Extensible', goal: 'Objetivo',
 };
 
@@ -73,7 +73,7 @@ export const EVENT_TABS = [
   { id: 'versus',   label: 'Versus' },
   { id: 'extensible', label: 'Extensible' },
   { id: 'goal',     label: 'Objetivo' },
-  { id: 'spotify',  label: 'Spotify' },
+  { id: 'spotify',  label: 'Música' },
   { id: 'alerts',   label: 'Alertas' },
   { id: 'tts',      label: 'TTS' },
   { id: 'chat',     label: 'Chat' },
@@ -156,7 +156,7 @@ const ADMIN_SECTION_LABELS = { licenses: 'Licencias', system: 'Sistema', legal: 
 // Descripción de cada página para buscadores y para cuando se comparte un
 // enlace (ver useSectionRouting, que la aplica a <meta name="description">).
 const SECTION_DESCRIPTIONS = {
-  dashboard: 'Panel para streamers de TikTok LIVE: juegos con regalos, alertas, TTS del chat, Spotify y overlays para OBS en un solo lugar.',
+  dashboard: 'Panel para streamers de TikTok LIVE: juegos con regalos, alertas, TTS del chat, música con !play y overlays para OBS en un solo lugar.',
   overlay: 'Overlays para OBS y TikTok LIVE Studio: juegos, alertas, rankings, chat, metas y más, personalizables y en tiempo real.',
   events: 'Juegos y eventos para tu TikTok LIVE: Rey del Trono, Zubastinis, Eliminación, Ruleta, Versus, Extensible, Objetivo, alertas y TTS.',
   color: 'ColorDice: dados de colores para dinámicas en vivo, gratis y con overlay para OBS.',

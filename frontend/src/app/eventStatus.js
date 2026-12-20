@@ -11,7 +11,7 @@
 // - 'ready':    configurado; se puede iniciar en cuanto haya LIVE.
 // Con extensión: este módulo se prueba con `node --test` tal cual.
 
-// Eventos con inicio/fin propios (Spotify, Alertas, TTS y Chat están siempre
+// Eventos con inicio/fin propios (Música, Alertas, TTS y Chat están siempre
 // disponibles y no tienen "en curso").
 export const STATUS_EVENT_IDS = ['king', 'zub', 'elim', 'roulette', 'versus', 'extensible', 'goal'];
 

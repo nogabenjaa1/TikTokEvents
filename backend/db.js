@@ -207,9 +207,9 @@ const ready = pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_stripe_payment
     ON payments(stripe_payment_id) WHERE stripe_payment_id IS NOT NULL
   `))
-  // YA SIN USO: la música de !play pasó a YouTube (ver youtubeMusic.js) y
-  // ningún código lee ni escribe spotify_accounts/spotify_apps. Las tablas se
-  // dejan para no borrar datos sin decidirlo (deleteLicense aún las limpia).
+  // Spotify es la fuente OPCIONAL de la música de !play (la de siempre es
+  // YouTube, ver youtubeMusic.js): solo la usa quien elige Spotify en la
+  // pestaña Música y conecta su cuenta.
   // Una cuenta de Spotify por licencia (multi-tenant, como TikTok): cada
   // streamer conecta LA SUYA por OAuth (ver /api/spotify/connect en
   // server.js) para que el comando !play del chat agregue canciones a SU
@@ -797,6 +797,143 @@ async function claimTrialConnection(id, targetUsername) {
         if (err.code === '23505') return 'used-by-other'; // choca con el índice único parcial
         throw err;
     }
+}
+
+// ==========================================
+// SPOTIFY (una cuenta por licencia — ver la tabla spotify_accounts arriba)
+// ==========================================
+// Pedido explicito de una revision de seguridad: access_token/
+// refresh_token se guardan cifrados (ver tokenCrypto.js) -- se descifran
+// aca, en el UNICO lugar que lee esta tabla, para que el resto del
+// backend (spotify.js/tenant.js) siga trabajando con el token en texto
+// plano como siempre, sin tener que saber nada de cifrado.
+// Junto con la cuenta viene `app`: la app de Spotify PROPIA de esa licencia
+// (ver spotify_apps, secreto descifrado aquí mismo) o null si conecta con la
+// de la plataforma. spotify.getValidAccessToken la necesita para refrescar,
+// y el tenant para saber si el cupo de la app de la plataforma importa.
+async function getSpotifyAccount(licenseId) {
+    await ready;
+    const { rows } = await pool.query(`
+        SELECT sa.*, ap.client_id AS app_client_id, ap.client_secret AS app_client_secret
+        FROM spotify_accounts sa
+        LEFT JOIN spotify_apps ap ON ap.license_id = sa.license_id
+        WHERE sa.license_id = $1
+    `, [licenseId]);
+    const row = rows[0];
+    if (!row) return row;
+    const { app_client_id: appClientId, app_client_secret: appClientSecret, ...account } = row;
+    return {
+        ...account,
+        access_token: tokenCrypto.decrypt(row.access_token),
+        refresh_token: tokenCrypto.decrypt(row.refresh_token),
+        app: appClientId ? { clientId: appClientId, clientSecret: tokenCrypto.decrypt(appClientSecret) } : null,
+    };
+}
+
+// La app propia por sí sola: el OAuth necesita sus credenciales ANTES de que
+// exista la cuenta (a diferencia de getSpotifyAccount, que devuelve algo
+// solo si ya se conectó).
+async function getSpotifyApp(licenseId) {
+    await ready;
+    const { rows } = await pool.query('SELECT client_id, client_secret FROM spotify_apps WHERE license_id = $1', [licenseId]);
+    const row = rows[0];
+    return row ? { clientId: row.client_id, clientSecret: tokenCrypto.decrypt(row.client_secret) } : null;
+}
+
+// Guarda (o reemplaza) la app propia y borra la cuenta conectada: sus tokens
+// los emitió otra app y ya no sirven. Se cifra ANTES de tocar nada, así una
+// TOKEN_ENCRYPTION_KEY faltante no deja al streamer desconectado sin app.
+async function upsertSpotifyApp(licenseId, { clientId, clientSecret }) {
+    await ready;
+    const encryptedSecret = tokenCrypto.encrypt(clientSecret);
+    await pool.query('DELETE FROM spotify_accounts WHERE license_id = $1', [licenseId]);
+    await pool.query(`
+        INSERT INTO spotify_apps (license_id, client_id, client_secret, created_at)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (license_id) DO UPDATE SET
+            client_id = EXCLUDED.client_id,
+            client_secret = EXCLUDED.client_secret,
+            created_at = EXCLUDED.created_at
+    `, [licenseId, clientId, encryptedSecret, Date.now()]);
+}
+
+// Quita la app propia y también la cuenta conectada (mismo motivo de arriba).
+async function deleteSpotifyApp(licenseId) {
+    await ready;
+    await pool.query('DELETE FROM spotify_accounts WHERE license_id = $1', [licenseId]);
+    await pool.query('DELETE FROM spotify_apps WHERE license_id = $1', [licenseId]);
+}
+
+// Ids de las licencias que hoy tienen cupo en la app de la plataforma: los
+// primeros `limit` Lifetime por fecha en que lo consiguieron (lifetime_at;
+// created_at e id desempatan para que el orden sea siempre el mismo). Deja
+// afuera a la licencia admin (no consume cupo) y a las revocadas (liberan el
+// suyo). Se calcula al vuelo en cada consulta: si un cupo se libera pasa al
+// siguiente Lifetime sin ningún paso manual.
+async function getSharedSpotifySlotHolders(limit) {
+    await ready;
+    const { rows } = await pool.query(`
+        SELECT id FROM licenses
+        WHERE license_type = 'lifetime' AND is_admin = FALSE AND revoked = FALSE
+        ORDER BY lifetime_at ASC NULLS LAST, created_at ASC, id ASC
+        LIMIT $1
+    `, [limit]);
+    return rows.map((row) => row.id);
+}
+
+// A qué cuenta de Spotify está vinculada cada licencia, SIN tokens: el panel de
+// Licencias lo muestra para que el dueño vea quién comparte cuenta (dos
+// licencias pueden vincular la misma, ver el comentario de SHARED_SLOTS_TOTAL
+// en spotify.js). `own_app` distingue las que usan su propia app de Spotify de
+// las que usan la de la plataforma, que son las que cuentan para el tope.
+async function listSpotifyAccountLinks() {
+    await ready;
+    const { rows } = await pool.query(`
+        SELECT sa.license_id, sa.spotify_user_id, sa.display_name, sa.connected_at,
+               (ap.license_id IS NOT NULL) AS own_app
+        FROM spotify_accounts sa
+        LEFT JOIN spotify_apps ap ON ap.license_id = sa.license_id
+    `);
+    return rows;
+}
+
+// Se usa tanto para la primera conexión (con spotifyUserId/displayName)
+// como para reconectar después de desconectar — siempre reemplaza la fila
+// entera, a diferencia de updateSpotifyTokens (que solo toca los tokens).
+async function upsertSpotifyAccount(licenseId, { accessToken, refreshToken, expiresAt, spotifyUserId, displayName }) {
+    await ready;
+    await pool.query(`
+        INSERT INTO spotify_accounts (license_id, access_token, refresh_token, expires_at, spotify_user_id, display_name, connected_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (license_id) DO UPDATE SET
+            access_token = EXCLUDED.access_token,
+            refresh_token = EXCLUDED.refresh_token,
+            expires_at = EXCLUDED.expires_at,
+            spotify_user_id = EXCLUDED.spotify_user_id,
+            display_name = EXCLUDED.display_name,
+            connected_at = EXCLUDED.connected_at
+    `, [licenseId, tokenCrypto.encrypt(accessToken), tokenCrypto.encrypt(refreshToken), expiresAt, spotifyUserId || null, displayName || null, Date.now()]);
+}
+
+// Refresh silencioso de un access_token vencido (ver spotify.getValidAccessToken)
+// — el refresh_token solo se toca cuando Spotify manda uno nuevo (`refreshToken`
+// definido): no lo manda en cada refresh, y pisarlo con undefined dejaría la
+// cuenta conectada sin forma de renovarse.
+async function updateSpotifyTokens(licenseId, { accessToken, expiresAt, refreshToken }) {
+    await ready;
+    if (refreshToken) {
+        await pool.query(
+            'UPDATE spotify_accounts SET access_token = $1, expires_at = $2, refresh_token = $3 WHERE license_id = $4',
+            [tokenCrypto.encrypt(accessToken), expiresAt, tokenCrypto.encrypt(refreshToken), licenseId],
+        );
+        return;
+    }
+    await pool.query('UPDATE spotify_accounts SET access_token = $1, expires_at = $2 WHERE license_id = $3', [tokenCrypto.encrypt(accessToken), expiresAt, licenseId]);
+}
+
+async function deleteSpotifyAccount(licenseId) {
+    await ready;
+    await pool.query('DELETE FROM spotify_accounts WHERE license_id = $1', [licenseId]);
 }
 
 // Borra la licencia y lo que cuelga de ella (alertas, stickers vistos y
@@ -1473,6 +1610,8 @@ module.exports = {
     setThemeSettings, setOverlayCustomization, setMusicSettings, setChatSettings, setEventSettings, setTtsSettings, setGoalSettings, setGoalProgress, setRuntimeState,
     setDiceTier, deletePaymentRecord, listPaymentsForStats, upsertSeenGift, listSeenGifts, upsertSeenSticker, listSeenStickers,
     setLicenseKey,
+    getSpotifyAccount, upsertSpotifyAccount, updateSpotifyTokens, deleteSpotifyAccount,
+    getSpotifyApp, upsertSpotifyApp, deleteSpotifyApp, getSharedSpotifySlotHolders, listSpotifyAccountLinks,
     listAlertConfigs, getAlertConfig, upsertAlertConfig, setAlertGiftIcon, recordPageview, analyticsSummary, pruneAnalytics, deleteAlertConfig,
     listVersusConfigs, insertVersusConfig, deleteVersusConfig, setVersusSettings,
     getPricingOverrides, setPricingOverride, getPricingHistory,

@@ -25,7 +25,7 @@ export default function EventsSection({
   eventsTab, onSelectTab, eventStatuses = {}, socketConnected, connectionStatus, ttsEnabled, ttsEngine, needsAccess, onLoggedIn, onGoMembership,
   socket, username, giftsList, prize, activeApp, overlayTheme, overlayCustomization,
   state, zubState, elimState, rouletteState, extensibleState, versusState, goalState,
-  musicQueueState, musicSettingsState,
+  musicQueueState, musicSettingsState, spotifyOAuthResult, onOAuthResultConsumed,
   panelOverlayDraft, onCustomizeChange, onApplyToAll,
   soundEnabled, onSoundEnabledChange, alertsOverlayConnected, monitorSink, onMonitorSinkChange, viewerCount,
 }) {
@@ -151,7 +151,10 @@ export default function EventsSection({
         needsAccess('spotify') ? (
           <Login embedded onLoggedIn={onLoggedIn} onWantsMembership={onGoMembership} notice="Necesitas una licencia o una prueba gratis para usar la música." />
         ) : (
-          <Music socket={socket} queueState={musicQueueState} settingsState={musicSettingsState} soundEnabled={soundEnabled} />
+          <Music
+            socket={socket} queueState={musicQueueState} settingsState={musicSettingsState} soundEnabled={soundEnabled}
+            spotifyOAuthResult={spotifyOAuthResult} onOAuthResultConsumed={onOAuthResultConsumed}
+          />
         )
       )}
       {/* Pedido explicito: el panel de configuración de Alertas se

@@ -267,7 +267,7 @@ test('settings saved while the music was Spotify still load, with a default volu
   const { proto } = loadMusicModule({ searchSong: async () => null, resolveAudioUrl: async () => ({}) });
   const legacy = { enabled: false, allUsers: true, moderators: false, fanMembers: true, minFanLevel: 7, maxQueueSize: 5 };
   const result = proto.sanitizeMusicSettings(legacy, proto.defaultMusicSettings());
-  assert.deepEqual({ ...result }, { ...legacy, volume: 50 });
+  assert.deepEqual({ ...result }, { ...legacy, volume: 50, source: 'youtube' });
 });
 
 test('normalizeProxy acepta URL, host:puerto y host:puerto:usuario:clave', () => {

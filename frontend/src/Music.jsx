@@ -1,12 +1,18 @@
 import { useState, useEffect, useRef } from 'react';
 import { HowItWorks } from './PanelHelp';
+import SpotifyConnection from './SpotifyConnection';
 
-const DEFAULT_MUSIC_SETTINGS = { enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1, maxQueueSize: 8, volume: 50 };
+const DEFAULT_MUSIC_SETTINGS = { enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1, maxQueueSize: 8, volume: 50, source: 'youtube' };
 function musicSettingsEqual(a, b) {
   return a.enabled === b.enabled && a.allUsers === b.allUsers && a.moderators === b.moderators
     && a.fanMembers === b.fanMembers && a.minFanLevel === b.minFanLevel && a.maxQueueSize === b.maxQueueSize
-    && a.volume === b.volume;
+    && a.volume === b.volume && a.source === b.source;
 }
+
+const SOURCES = [
+  { id: 'youtube', label: 'YouTube', description: 'Gratis, sin anuncios y sin conectar nada. Suena en este panel.' },
+  { id: 'spotify', label: 'Spotify', description: 'Con tu cuenta Premium. Suena en tu app de Spotify.' },
+];
 
 function formatDuration(totalSeconds) {
   const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
@@ -38,7 +44,7 @@ function SongRow({ song, playing, onRemove }) {
       <div className="flex-1 min-w-0">
         <p className="text-sm font-bold text-white truncate">{song.title}</p>
         <p className="text-[10px] text-gray-500 truncate">
-          {song.artist}{song.artist ? ' · ' : ''}{formatDuration(song.durationSec)}
+          {[song.artist, song.durationSec ? formatDuration(song.durationSec) : null].filter(Boolean).join(' · ')}
           {song.requestedBy && ` · pedido por @${song.requestedBy}`}
         </p>
       </div>
@@ -53,16 +59,25 @@ function SongRow({ song, playing, onRemove }) {
 }
 
 // ─────────────────────────────────────────────
-// MÚSICA — !play/!skip/!revoke en el chat, con YouTube.
-// Incluida en todas las licencias (prueba gratis también): no hay que
-// conectar ninguna cuenta. El servidor busca la canción, lleva la cola y el
-// reloj (ver backend/lib/tenant/music.js); el sonido lo reproduce este panel
-// (ver MusicPlayer.jsx en App.jsx) o un overlay de "Cola de música" con
-// &audio=1. `queueState`/`settingsState` llegan centralizados desde App.jsx.
-// Los permisos de !play/!skip los aplica el SERVIDOR.
+// MÚSICA — !play/!skip/!revoke en el chat.
+// Fuente por defecto: YouTube, incluida en todas las licencias (prueba gratis
+// también) y sin conectar ninguna cuenta. El servidor busca la canción, lleva
+// la cola y el reloj (ver backend/lib/tenant/music.js); el sonido lo reproduce
+// este panel (ver MusicPlayer.jsx en App.jsx) o un overlay de "Cola de música"
+// con &audio=1.
+// Fuente opcional: Spotify (ver SpotifyConnection.jsx), para quien tenga
+// Premium: las canciones se agregan a la cola real de Spotify y suenan en su
+// app, no en el panel.
+// `queueState`/`settingsState` llegan centralizados desde App.jsx. Los
+// permisos de !play/!skip los aplica el SERVIDOR.
 // ─────────────────────────────────────────────
-export default function Music({ socket, queueState, settingsState, soundEnabled }) {
+export default function Music({ socket, queueState, settingsState, soundEnabled, spotifyOAuthResult, onOAuthResultConsumed }) {
   const [errorToast, setErrorToast] = useState(null);
+  // Si se vuelve del OAuth de Spotify, la tarjeta de Spotify se muestra aunque
+  // la fuente todavía sea YouTube, para que se vea el resultado. Se copia a un
+  // estado propio porque App.jsx borra el resultado en cuanto se consume.
+  const [cameBackFromSpotify] = useState(() => !!spotifyOAuthResult);
+  const [spotifyConnected, setSpotifyConnected] = useState(false);
 
   useEffect(() => {
     if (!socket) return undefined;
@@ -110,6 +125,7 @@ export default function Music({ socket, queueState, settingsState, soundEnabled 
   }, [socket, localSettings]);
 
   const settings = localSettings;
+  const usesSpotify = settings.source === 'spotify';
   const update = (key, value) => {
     dirtyRef.current = true;
     setLocalSettings((current) => ({ ...current, [key]: value }));
@@ -134,7 +150,34 @@ export default function Music({ socket, queueState, settingsState, soundEnabled 
         </div>
       )}
 
-      {!soundEnabled && (
+      <div className="theme-surface w-full max-w-md p-6">
+        <h2 className="theme-heading text-lg font-semibold mb-1">Fuente</h2>
+        <p className="text-[11px] text-gray-500 mb-4">De dónde salen las canciones que pide tu chat.</p>
+        <div role="radiogroup" aria-label="Fuente de la música" className="grid grid-cols-2 gap-3">
+          {SOURCES.map((source) => {
+            const selected = settings.source === source.id;
+            return (
+              <button
+                key={source.id} type="button" role="radio" aria-checked={selected}
+                onClick={() => { if (!selected) update('source', source.id); }}
+                className={`theme-input text-left px-4 py-3 transition-opacity hover:opacity-90 ${selected ? 'border border-green-500/60' : 'opacity-70'}`}
+              >
+                <span className="block text-sm font-black text-white">{source.label}</span>
+                <span className="block text-[11px] text-gray-500 mt-0.5">{source.description}</span>
+              </button>
+            );
+          })}
+        </div>
+        {usesSpotify && !spotifyConnected && (
+          <p role="status" className="theme-notice theme-notice-warning mt-4">Conecta tu cuenta de Spotify abajo: mientras no esté conectada, !play no puede agregar canciones.</p>
+        )}
+      </div>
+
+      {(usesSpotify || cameBackFromSpotify) && (
+        <SpotifyConnection oauthResult={spotifyOAuthResult} onOAuthResultConsumed={onOAuthResultConsumed} onConnectedChange={setSpotifyConnected} />
+      )}
+
+      {!usesSpotify && !soundEnabled && (
         <p role="status" className="w-full max-w-md theme-notice theme-notice-warning">
           El sonido de este panel está apagado (Alertas → Ajustes generales): la música solo se escuchará si tienes un overlay de "Cola de música" con &amp;audio=1.
         </p>
@@ -160,9 +203,18 @@ export default function Music({ socket, queueState, settingsState, soundEnabled 
         </div>
 
         <HowItWorks storageKey="music">
-          <p>Tu chat pide canciones con <code className="theme-chip px-1 py-0.5 rounded text-[10px]">!play nombre</code>: se buscan en YouTube y suenan en orden, sin anuncios y sin conectar ninguna cuenta.</p>
-          <p>La música suena en <span className="font-bold text-white">este panel</span>, igual que las alertas: déjalo abierto mientras transmites. Si OBS está en otra computadora, agrega <code className="theme-chip px-1 py-0.5 rounded text-[10px]">&amp;audio=1</code> a la URL del overlay "Cola de música" y apaga el sonido del panel.</p>
-          <p>Cada persona puede tener hasta 3 canciones en espera. Las de más de 10 minutos y los directos se ignoran.</p>
+          {usesSpotify ? (
+            <>
+              <p>Tu chat pide canciones con <code className="theme-chip px-1 py-0.5 rounded text-[10px]">!play nombre</code>: se buscan en Spotify y se agregan a la cola de tu cuenta.</p>
+              <p>Necesitas <span className="font-bold text-white">Spotify Premium</span> y tener Spotify <span className="font-bold text-white">abierto y sonando</span> en algún dispositivo mientras transmites. La música suena ahí, no en este panel.</p>
+            </>
+          ) : (
+            <>
+              <p>Tu chat pide canciones con <code className="theme-chip px-1 py-0.5 rounded text-[10px]">!play nombre</code>: se buscan en YouTube y suenan en orden, sin anuncios y sin conectar ninguna cuenta.</p>
+              <p>La música suena en <span className="font-bold text-white">este panel</span>, igual que las alertas: déjalo abierto mientras transmites. Si OBS está en otra computadora, agrega <code className="theme-chip px-1 py-0.5 rounded text-[10px]">&amp;audio=1</code> a la URL del overlay "Cola de música" y apaga el sonido del panel.</p>
+              <p>Cada persona puede tener hasta 3 canciones en espera. Las de más de 10 minutos y los directos se ignoran.</p>
+            </>
+          )}
         </HowItWorks>
 
         {settings.enabled && !settings.allUsers && !settings.moderators && !settings.fanMembers && (
@@ -213,7 +265,7 @@ export default function Music({ socket, queueState, settingsState, soundEnabled 
             <button type="button" onClick={startQueue} className="theme-btn-primary theme-btn-md w-full font-bold tracking-wide">Reproducir la cola</button>
           </>
         ) : (
-          <p className="text-gray-600 text-xs italic">Nada sonando. La primera canción que pidan con !play empieza sola.</p>
+          <p className="text-gray-600 text-xs italic">{usesSpotify ? 'Nada sonando en Spotify en este momento.' : 'Nada sonando. La primera canción que pidan con !play empieza sola.'}</p>
         )}
 
         <label className="block mt-5">
@@ -222,6 +274,7 @@ export default function Music({ socket, queueState, settingsState, soundEnabled 
             <input type="range" min="0" max="100" value={settings.volume} onChange={(event) => update('volume', Number(event.target.value))} className="flex-1" />
             <span className="theme-chip w-14 text-center font-bold px-2 py-1.5 rounded text-xs flex-shrink-0">{settings.volume}%</span>
           </div>
+          {usesSpotify && <p className="text-[10px] text-gray-500 mt-1">Controla el volumen del dispositivo donde está sonando Spotify.</p>}
         </label>
       </div>
 

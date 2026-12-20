@@ -146,11 +146,23 @@ export default function App() {
   // siempre: así cualquiera que abre el sitio a secas cae directo donde se
   // muestran los anuncios. Se calcula UNA vez acá (no en un efecto) para
   // que no haya un parpadeo mostrando la sección por defecto antes de
-  // corregirse a la de la URL real.
+  // corregirse a la de la URL real. EXCEPCIÓN: si venimos de la vuelta del
+  // OAuth de Spotify (fuente opcional de !play, ver Music.jsx), el backend
+  // redirige aquí con ?spotify=connected|not_registered|not_registered_own|error
+  // y no hay forma de "recordar" en qué pestaña estaba el streamer antes de
+  // irse a autorizar: se arranca directo en TikTokEvents -> Música, que es
+  // donde se muestra ese aviso.
+  const cameFromSpotifyOAuth = new URLSearchParams(window.location.search).has('spotify');
+  // El resultado se guarda en el primer render: el efecto de "estado -> URL"
+  // reescribe la URL sin la query antes de que el panel de Música (carga
+  // perezosa) llegue a montarse. Se consume una sola vez para no repetir el
+  // aviso al volver a esa pestaña.
+  const [spotifyOAuthResult, setSpotifyOAuthResult] = useState(() => new URLSearchParams(window.location.search).get('spotify'));
+  const consumeSpotifyOAuthResult = useCallback(() => setSpotifyOAuthResult(null), []);
   const initialRoute = sectionFromPath(window.location.pathname);
-  const [sidebarMode, setSidebarMode] = useState(() => initialRoute.section);
+  const [sidebarMode, setSidebarMode] = useState(() => (cameFromSpotifyOAuth ? 'events' : initialRoute.section));
   // Pestaña activa dentro de la sección "TikTokEvents" (ver EVENT_TABS).
-  const [eventsTab, setEventsTab] = useState(() => initialRoute.tab || 'king');
+  const [eventsTab, setEventsTab] = useState(() => (cameFromSpotifyOAuth ? 'spotify' : (initialRoute.tab || 'king')));
 
   // Estado para el Overlay
   const [activeApp, setActiveApp] = useState('king');
@@ -1184,6 +1196,7 @@ export default function App() {
             overlayTheme={overlayTheme} overlayCustomization={overlayCustomization}
             state={state} zubState={zubState} elimState={elimState} rouletteState={rouletteState} extensibleState={extensibleState} versusState={versusState} goalState={goalState}
             musicQueueState={musicQueueState} musicSettingsState={musicSettingsState}
+            spotifyOAuthResult={spotifyOAuthResult} onOAuthResultConsumed={consumeSpotifyOAuthResult}
             panelOverlayDraft={panelOverlayDraft} onCustomizeChange={updateOverlayCustomization} onApplyToAll={applyOverlayCustomizationToAll}
             soundEnabled={soundEnabled} onSoundEnabledChange={setSoundEnabled} alertsOverlayConnected={alertsOverlayConnected}
             monitorSink={monitorSink} onMonitorSinkChange={setMonitorSink} viewerCount={viewerCount}

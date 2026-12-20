@@ -51,6 +51,7 @@ module.exports = {
         this.openGiftCombos.clear();
         this.clearStickerHolds();
         this.stopMusic();
+        this.stopSpotifyQueuePolling();
         this.stopRuntimePersistence();
         this.persistRuntimeState(true); // deja guardado que ya no hay nada activo
         if (this.goalPersistTimer) this.persistGoalProgress(); // guarda lo último pendiente antes de soltar el tenant
@@ -201,6 +202,10 @@ module.exports = {
 
         // Directo nuevo, cola nueva: también se corta lo que sonaba.
         this.clearMusic();
+        // Con Spotify solo se vacía la lista de pedidas por chat: lo que suena
+        // de verdad en su cuenta no depende de la sesión de TikTok.
+        this.spotifyQueueState.queue = [];
+        this.broadcastSpotifyQueue();
 
         // El overlay de chat también empieza vacío y sin mensaje anclado.
         if (typeof this.resetChatOverlay === 'function') this.resetChatOverlay();
@@ -420,6 +425,11 @@ module.exports = {
             if (this.watchdogInterval) clearInterval(this.watchdogInterval);
             this.watchdogInterval = setInterval(() => this.checkTikTokWatchdog(username), WATCHDOG_CHECK_INTERVAL_MS);
             this.broadcast.emit('live_connected', username);
+            // Las lecturas de Spotify solo corren en vivo y con Spotify como
+            // fuente (ver runScheduledSpotifyPoll): al entrar al LIVE se
+            // retoman. Al salir no hace falta apagarlas aquí: la siguiente ve
+            // que ya no hay LIVE y no programa otra.
+            if (typeof this.maybeStartSpotifyPolling === 'function') this.maybeStartSpotifyPolling().catch(() => {});
         }).catch(err => {
             const offline = this.isUserOfflineError(err);
             this.reconnectAttempts += 1;

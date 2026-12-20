@@ -77,6 +77,7 @@ const { createStripeBilling, TRIAL_DAYS: BILLING_TRIAL_DAYS } = require('./lib/s
 const pricing = require('./pricing');
 const credits = require('./lib/credits');
 const youtubeMusic = require('./youtubeMusic');
+const spotify = require('./spotify');
 const storage = require('./storage');
 const Tenant = require('./tenant');
 const downloader = require('./downloader');
@@ -124,8 +125,9 @@ const CORS_ORIGINS = (process.env.CORS_ORIGIN || 'http://localhost:5173')
     .filter(Boolean);
 const CORS_ORIGIN = CORS_ORIGINS.length === 1 ? CORS_ORIGINS[0] : CORS_ORIGINS;
 
-// URL propia del frontend -- la usan las URLs de vuelta de los pagos para
-// volver al dominio correcto (Vercel en producción).
+// URL propia del frontend -- la usan las URLs de vuelta de los pagos y los
+// redirects de Spotify para volver al dominio correcto (Vercel en producción)
+// después de pagar o de conectar una cuenta.
 const FRONTEND_URL = (process.env.FRONTEND_URL || CORS_ORIGINS[0] || 'http://localhost:5173').replace(/\/$/, '');
 
 // Se crea perezosamente: no revienta el arranque del server si todavia no
@@ -354,6 +356,10 @@ const generalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 120, standardH
 // Audio de la música (ver /api/music/stream): el <audio> pide por partes
 // (Range) y vuelve a pedir al adelantar, así que necesita bastante margen;
 // cada petición igual exige un pase firmado válido.
+// Guardar la app de Spotify propia dispara una llamada a Spotify para
+// verificar las credenciales (ver /api/spotify/app): presupuesto aparte y
+// bajo, para que no sirva de trampolín contra su API.
+const spotifyAppLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false });
 const musicStreamLimiter = rateLimit({ windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false });
 const paymentLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
 // Mas generoso: lo usa /api/payments/stripe/confirm, que el formulario
@@ -537,6 +543,24 @@ app.get('/api/auth/verify', auth.requireAuth, generalLimiter, async (req, res) =
 // ==========================================
 app.get('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, async (req, res) => {
     const rows = await db.listAll();
+    // Quiénes tienen hoy cupo en la app de Spotify de la plataforma: el admin
+    // necesita saber a quién cargar en User Management del dashboard.
+    const slotHolders = await db.getSharedSpotifySlotHolders(spotify.SHARED_SLOTS_TOTAL);
+    // A qué cuenta de Spotify está vinculada cada licencia (solo el nombre, sin
+    // tokens) y quién más usa esa MISMA cuenta con la app de la plataforma: el
+    // tope de Spotify cuenta cuentas distintas, así que dos licencias con la
+    // misma cuenta valen un solo lugar (ver SHARED_SLOTS_TOTAL en spotify.js).
+    const links = await db.listSpotifyAccountLinks();
+    const usernameById = new Map(rows.map(row => [row.id, row.username]));
+    const spotifyAccountOf = (row) => {
+        const link = links.find(l => l.license_id === row.id);
+        if (!link) return null;
+        const sharedWith = (link.own_app || !link.spotify_user_id) ? [] : links
+            .filter(other => other.license_id !== row.id && !other.own_app && other.spotify_user_id === link.spotify_user_id)
+            .map(other => usernameById.get(other.license_id))
+            .filter(Boolean);
+        return { displayName: link.display_name, connectedAt: link.connected_at, ownApp: !!link.own_app, sharedWith };
+    };
     const licenses = rows.map(row => ({
         id: row.id,
         keyPrefix: row.key_prefix,
@@ -558,6 +582,8 @@ app.get('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, asyn
         diceTier: row.dice_tier,
         diceWinBonusUnlocked: !!row.dice_win_bonus_unlocked,
         lifetimeAt: row.lifetime_at,
+        spotifySharedSlot: slotHolders.includes(row.id),
+        spotifyAccount: spotifyAccountOf(row),
     }));
     res.json({ success: true, licenses });
 });
@@ -881,6 +907,187 @@ app.get('/api/admin/pricing/history', auth.requireAuth, auth.requireAdmin, admin
             changedAt: r.changed_at,
         })),
     });
+});
+
+// ==========================================
+// SPOTIFY (fuente opcional de la música de !play; la de siempre es YouTube):
+// cada licencia conecta SU PROPIA cuenta por OAuth (Authorization Code Flow)
+// para que !play en el chat le agregue canciones a SU cola — ver spotify.js
+// para las restricciones reales (Premium + dispositivo activo) y
+// lib/tenant/spotify.js (processSpotifyCommand/requestSpotifySong) para el
+// comando en sí.
+// ==========================================
+
+// Todo lo que hace falta saber del acceso de una licencia a Spotify (ver
+// spotify.evaluateAccess): su app propia, quiénes tienen hoy cupo en la app
+// de la plataforma y el veredicto. Lo comparten conectar, estado y guardar
+// app, así los tres deciden igual.
+async function spotifyAccessFor(license) {
+    const [ownApp, slotHolders] = await Promise.all([
+        db.getSpotifyApp(license.id),
+        db.getSharedSpotifySlotHolders(spotify.SHARED_SLOTS_TOTAL),
+    ]);
+    const access = spotify.evaluateAccess({ license, hasOwnApp: !!ownApp, sharedSlotHolderIds: slotHolders });
+    return { ownApp, slotHolders, access };
+}
+
+// Mensaje para quien no tiene derecho a Spotify (lo usan las rutas que lo
+// rechazan). Hoy cualquier licencia válida puede (ver spotify.isLicenseAllowed).
+function spotifyNotEntitledMessage() {
+    return 'Tu licencia no puede usar Spotify.';
+}
+
+// Devuelve la URL de Spotify a la que el panel redirige (window.location.href
+// del lado del cliente) — el `state` lleva la licencia firmada porque el
+// callback de más abajo no tiene el header Authorization disponible (es
+// Spotify quien redirige al navegador, no un fetch nuestro). Conecta con la
+// app propia de la licencia si la tiene, o con la de la plataforma si le
+// toca cupo.
+app.get('/api/spotify/connect', auth.requireAuth, generalLimiter, async (req, res) => {
+    try {
+        // El panel ya no ofrece el botón a quien no puede (ver /status), esto
+        // cubre a quien llame a la ruta directo.
+        const { ownApp, access } = await spotifyAccessFor(req.license);
+        if (!access.entitled) {
+            return res.status(403).json({ success: false, error: spotifyNotEntitledMessage() });
+        }
+        if (access.needsOwnApp) {
+            return res.status(409).json({ success: false, error: 'Primero crea tu propia app de Spotify y guarda sus credenciales.' });
+        }
+        const state = auth.signSpotifyState(req.license.id);
+        res.json({ success: true, authUrl: spotify.getAuthUrl(state, ownApp) });
+    } catch (err) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+// Spotify redirige ACÁ (no al frontend) después de que el streamer autoriza
+// o rechaza — de un solo uso, sin sesión propia: todo lo que necesitamos
+// (a qué licencia pertenece) viene firmado en `state`.
+app.get('/api/spotify/callback', generalLimiter, async (req, res) => {
+    const { code, state, error } = req.query;
+    if (error || !code || !state) {
+        return res.redirect(`${FRONTEND_URL}/?spotify=error`);
+    }
+    let licenseId;
+    try {
+        licenseId = auth.verifySpotifyState(state);
+    } catch {
+        return res.redirect(`${FRONTEND_URL}/?spotify=error`);
+    }
+    // Fuera del try para que el catch de abajo sepa con cuál app fue.
+    let ownApp = null;
+    try {
+        // El código de autorización solo se canjea con la app que lo emitió:
+        // la propia de esta licencia si la tiene, la de la plataforma si no.
+        ownApp = await db.getSpotifyApp(licenseId);
+        const tokens = await spotify.exchangeCodeForTokens(code, ownApp);
+        const me = await spotify.getMe(tokens.access_token);
+        await db.upsertSpotifyAccount(licenseId, {
+            accessToken: tokens.access_token,
+            refreshToken: tokens.refresh_token,
+            expiresAt: Date.now() + tokens.expires_in * 1000,
+            spotifyUserId: me.id,
+            displayName: me.display_name || me.id,
+        });
+        res.redirect(`${FRONTEND_URL}/?spotify=connected`);
+    } catch (err) {
+        // Mismo identificador que el resto de los logs ("alias/8 primeros del
+        // id"); sin él, todos los intentos fallidos se veían idénticos y no
+        // había forma de saber a qué streamer atender.
+        const who = tenants.get(licenseId)?.logId || String(licenseId).slice(0, 8);
+        if (err instanceof spotify.SpotifyUserNotRegisteredError && ownApp) {
+            // En su PROPIA app no hay a quién pedirle nada: le falta agregar su
+            // correo en User Management de esa app (paso de la guía del panel).
+            console.warn(`[${who}] [Spotify] Conexión rechazada: la cuenta de Spotify no está en la lista de usuarios de SU PROPIA app (modo Development). Le falta agregar su correo en User Management de esa app.`);
+            return res.redirect(`${FRONTEND_URL}/?spotify=not_registered_own`);
+        }
+        if (err instanceof spotify.SpotifyUserNotRegisteredError) {
+            // Reintentar no sirve de nada: mientras la app de Spotify esté en
+            // modo Development (ver spotify.js), esa cuenta tiene que cargarse
+            // a mano en el dashboard — y para eso hace falta su correo de
+            // Spotify, que a nosotros no nos llega (ni /me responde).
+            console.warn(`[${who}] [Spotify] Conexión rechazada: la cuenta de Spotify de este streamer no está en la lista de usuarios de la app (modo Development). Pídele el correo de su cuenta de Spotify y agrégala en developer.spotify.com/dashboard > tu app > Settings > User Management.`);
+            return res.redirect(`${FRONTEND_URL}/?spotify=not_registered`);
+        }
+        console.error(`[${who}] [Spotify] Error en el callback de OAuth:`, err.message);
+        res.redirect(`${FRONTEND_URL}/?spotify=error`);
+    }
+});
+
+// Lo que el panel necesita para decidir qué mostrar (ver Spotify.jsx):
+// `access` (derecho, con qué app conecta, si le toca crear la suya), los cupos de la app de la plataforma, su app propia (solo
+// el Client ID: el secreto nunca vuelve al navegador), el Redirect URI que
+// tiene que registrar en su app.
+app.get('/api/spotify/status', auth.requireAuth, generalLimiter, async (req, res) => {
+    const { ownApp, slotHolders, access } = await spotifyAccessFor(req.license);
+    // Sin con qué conectar (plan sin derecho, o sin app propia ni cupo) nunca
+    // figura como "conectada", aunque haya quedado una cuenta guardada de
+    // antes: el comando del chat tampoco la usa (ver getAllowedSpotifyAccount
+    // en tenant/spotify.js).
+    const canConnect = access.entitled && access.source !== null;
+    const account = canConnect ? await db.getSpotifyAccount(req.license.id) : null;
+    res.json({
+        success: true,
+        allowed: canConnect,
+        access,
+        sharedSlots: { total: spotify.SHARED_SLOTS_TOTAL, used: slotHolders.length },
+        ownApp: ownApp ? { clientId: ownApp.clientId } : null,
+        redirectUri: spotify.REDIRECT_URI,
+        connected: !!account,
+        displayName: account?.display_name || null,
+        // Cuándo autorizó: Spotify caduca la conexión a los 6 meses de esta
+        // fecha (ver SpotifyRefreshTokenExpiredError), el panel avisa antes.
+        connectedAt: account?.connected_at ?? null,
+    });
+});
+
+// Guarda la app de Spotify propia del streamer (client id + secret que pegó
+// del dashboard). Antes de guardar se comprueba con Spotify que el par sea
+// real, para que se entere ahora y no después de un OAuth que falla. El
+// secreto se cifra en la DB y nunca se devuelve ni se loguea. Guardarla borra
+// la cuenta conectada (sus tokens eran de otra app): hay que volver a
+// conectar.
+app.post('/api/spotify/app', auth.requireAuth, spotifyAppLimiter, async (req, res) => {
+    const { access } = await spotifyAccessFor(req.license);
+    if (!access.entitled) {
+        return res.status(403).json({ success: false, error: spotifyNotEntitledMessage() });
+    }
+    const credentials = spotify.parseAppCredentials(req.body);
+    if (!credentials) {
+        return res.status(400).json({ success: false, error: 'Pega el Client ID y el Client secret tal como aparecen en el dashboard de Spotify.' });
+    }
+    const who = tenants.get(req.license.id)?.logId || String(req.license.id).slice(0, 8);
+    try {
+        await spotify.verifyAppCredentials(credentials);
+    } catch (err) {
+        if (err instanceof spotify.SpotifyInvalidCredentialsError) {
+            return res.status(400).json({ success: false, error: 'Spotify no reconoció ese Client ID y Client secret. Revisa que los copiaste completos y que son de la misma app.' });
+        }
+        console.error(`[${who}] [Spotify] No se pudieron verificar las credenciales de la app propia:`, err.message);
+        return res.status(502).json({ success: false, error: 'No se pudo verificar con Spotify. Intenta de nuevo en un momento.' });
+    }
+    try {
+        await db.upsertSpotifyApp(req.license.id, credentials);
+    } catch (err) {
+        console.error(`[${who}] [Spotify] No se pudo guardar la app propia:`, err.message);
+        return res.status(500).json({ success: false, error: 'No se pudo guardar la app. Intenta de nuevo en un momento.' });
+    }
+    res.json({ success: true });
+});
+
+// Quita la app propia (y la cuenta conectada con ella): la licencia vuelve a
+// depender de su cupo en la app de la plataforma, si lo tiene.
+app.delete('/api/spotify/app', auth.requireAuth, generalLimiter, async (req, res) => {
+    await db.deleteSpotifyApp(req.license.id);
+    res.json({ success: true });
+});
+
+app.post('/api/spotify/disconnect', auth.requireAuth, generalLimiter, async (req, res) => {
+    await db.deleteSpotifyAccount(req.license.id);
+    // Sin cuenta ya no hay nada que leer: se apaga el seguimiento de la cola.
+    tenants.get(req.license.id)?.stopSpotifyQueuePolling?.();
+    res.json({ success: true });
 });
 
 // ==========================================

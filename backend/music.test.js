@@ -267,7 +267,7 @@ test('settings saved while the music was Spotify still load, with a default volu
   const { proto } = loadMusicModule({ searchSong: async () => null, resolveAudioUrl: async () => ({}) });
   const legacy = { enabled: false, allUsers: true, moderators: false, fanMembers: true, minFanLevel: 7, maxQueueSize: 5 };
   const result = proto.sanitizeMusicSettings(legacy, proto.defaultMusicSettings());
-  assert.deepEqual({ ...result }, { ...legacy, volume: 50 });
+  assert.deepEqual({ ...result }, { ...legacy, volume: 50, source: 'youtube' });
 });
 
 test('normalizeProxy acepta URL, host:puerto y host:puerto:usuario:clave', () => {
@@ -391,4 +391,41 @@ test('se cambia de IP ante verificación, bloqueo por país o falla de red, no p
     assert.ok(!isIpFailure(['WEB_EMBEDDED: This video is unavailable', 'WEB: No valid URL to decipher']));
     assert.ok(isNetworkError('Connect Timeout Error'));
     assert.ok(!isNetworkError('Video unavailable'));
+});
+
+test('yt-dlp: se elige el audio liviano, sin DRC, y se usan sus cabeceras', () => {
+    const { pickYtDlpFormat, entryFromYtDlpFormat } = require('./youtubeMusic')._internal;
+    const f = (format_id, ext, abr, extra = {}) => ({ format_id, ext, abr, url: `https://gv/${format_id}?clen=1000`, vcodec: 'none', acodec: ext === 'webm' ? 'opus' : 'mp4a.40.2', protocol: 'https', ...extra });
+    const info = { formats: [
+        f('251', 'webm', 130), f('250', 'webm', 66), f('250-drc', 'webm', 66), f('249', 'webm', 48), f('140', 'm4a', 129),
+        { format_id: '18', ext: 'mp4', url: 'https://gv/18', vcodec: 'avc1', acodec: 'mp4a', protocol: 'https' },
+        f('233', 'mp4', 0, { protocol: 'm3u8_native' }),
+    ] };
+    const picked = pickYtDlpFormat(info);
+    assert.equal(picked.format_id, '250');
+    const entry = entryFromYtDlpFormat({ ...picked, http_headers: { 'User-Agent': 'UA-X', Accept: '*/*' } });
+    assert.deepEqual(entry.headers, { 'user-agent': 'UA-X', accept: '*/*' });
+    assert.equal(entry.contentLength, 1000);
+    assert.equal(entry.mimeType, 'audio/webm');
+    assert.equal(entry.client, 'yt-dlp 250');
+    assert.equal(pickYtDlpFormat({ formats: [] }), null);
+});
+
+test('sin MUSIC_YOUTUBE_PROXY se usan las proxies de YouTube del Downloader', () => {
+    const { configuredProxies } = require('./youtubeMusic')._internal;
+    const saved = { m: process.env.MUSIC_YOUTUBE_PROXY, y: process.env.YTDL_YOUTUBE_PROXY, t: process.env.YTDL_PROXY };
+    try {
+        delete process.env.MUSIC_YOUTUBE_PROXY;
+        process.env.YTDL_YOUTUBE_PROXY = 'h.com:1:u:p';
+        assert.deepEqual(configuredProxies(), ['http://u:p@h.com:1']);
+        process.env.YTDL_YOUTUBE_PROXY = 'on';
+        process.env.YTDL_PROXY = 'http://a:b@t.com:2';
+        assert.deepEqual(configuredProxies(), ['http://a:b@t.com:2']);
+        process.env.MUSIC_YOUTUBE_PROXY = 'm.com:3';
+        assert.deepEqual(configuredProxies(), ['http://m.com:3']);
+    } finally {
+        for (const [k, v] of [['MUSIC_YOUTUBE_PROXY', saved.m], ['YTDL_YOUTUBE_PROXY', saved.y], ['YTDL_PROXY', saved.t]]) {
+            if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        }
+    }
 });

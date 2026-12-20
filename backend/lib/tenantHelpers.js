@@ -154,6 +154,25 @@ const MAX_SEEN_GIFTS = 600;
 // top 3 como Zubastinis.
 const CONTINUOUS_LEADERBOARD_SIZE = 8;
 
+// Cuántas canciones pedidas por !play con Spotify como fuente se muestran en
+// el overlay de la cola por default — el streamer lo cambia con el mismo
+// ajuste de la música (musicSettings.maxQueueSize).
+const SPOTIFY_QUEUE_DISPLAY_SIZE_DEFAULT = 8;
+// Tope del historial interno de "pedidas todavía no confirmadas como
+// tocadas" — separado del límite de VISUALIZACIÓN de arriba: acá se
+// necesita guardar más de lo que se muestra para que el polling (ver
+// pollSpotifyQueue) pueda seguirles la pista aunque el streamer las haya
+// bajado del límite visible.
+const SPOTIFY_QUEUE_INTERNAL_CAP = 50;
+// Spotify no tiene forma de avisar "esta canción terminó/la saltearon" — no
+// hay push ni webhook para reproducción de terceros. Este es el único modo
+// real de mantener el overlay al día: preguntarle a la API qué está sonando y
+// qué sigue (GET /me/player/queue) y comparar contra lo que nosotros mismos
+// agregamos. Ya no es cada 4 s fijo: cuándo se vuelve a preguntar lo decide
+// nextSpotifyPollDelay (lib/spotifyQueueSync.js), y solo mientras el
+// streamer está en vivo. Esto queda como la espera tras un !play o un !skip.
+const SPOTIFY_POLL_INTERVAL_MS = 4000;
+
 // MODO EXTENSIBLE: cuenta regresiva que arranca en `baseTime` y SUMA
 // segundos con cada follow/regalo — al revés de los demás modos, acá el
 // tiempo restante puede crecer en vivo. El tick es independiente de la
@@ -198,6 +217,8 @@ function pickEliminationBatch(pool, maxCount) {
     return batch;
 }
 
+// Qué pedidos de !play siguen pendientes según la cola real de Spotify (ver lib/spotifyQueueSync.js).
+const { createSpotifyRequest, publicSpotifyRequest, reconcileSpotifyRequests, nextSpotifyPollDelay } = require('./spotifyQueueSync');
 
 // Lo mínimo que necesita una pantalla para mover el segundero de un juego
 // cuyo estado completo es pesado (Eliminación, Ruleta): ver elim_tick /
@@ -229,6 +250,13 @@ module.exports = {
     GIFT_COMBO_MEMORY_MS,
     MAX_SEEN_GIFTS,
     CONTINUOUS_LEADERBOARD_SIZE,
+    SPOTIFY_QUEUE_DISPLAY_SIZE_DEFAULT,
+    SPOTIFY_QUEUE_INTERNAL_CAP,
+    SPOTIFY_POLL_INTERVAL_MS,
+    createSpotifyRequest,
+    publicSpotifyRequest,
+    reconcileSpotifyRequests,
+    nextSpotifyPollDelay,
     EXTENSIBLE_TICK_MS,
     shuffleArray,
     pickEliminationBatch,

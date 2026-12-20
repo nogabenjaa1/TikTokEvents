@@ -214,6 +214,10 @@ class Tenant {
         // ── MÚSICA (cola de canciones vía !play en el chat, con YouTube) ──
         // Ver lib/tenant/music.js: cola, lo que suena y quién puede pedir.
         this.initMusicState();
+        // Spotify como fuente opcional (ver lib/tenant/spotify.js): lo pedido
+        // por chat que Spotify todavía no confirmó como tocado, lo que suena
+        // ahora en su cuenta y la próxima lectura programada de su cola.
+        this.initSpotifyState();
 
         // ── Overlay de chat (pestaña Chat, ver lib/tenant/chatOverlay.js) ──
         this.initChatOverlayState();
@@ -484,6 +488,10 @@ class Tenant {
         this.registerVersusHandlers(socket);
         this.registerGoalHandlers(socket);
         this.registerLeaderboardHandlers(socket);
+        // Con Spotify como fuente, el overlay tiene que poder mostrar "now
+        // playing" apenas alguien lo abre (ver maybeStartSpotifyPolling, que
+        // no hace nada si la fuente es YouTube).
+        this.maybeStartSpotifyPolling().catch(() => {});
         this.registerMusicHandlers(socket);
         this.registerSettingsHandlers(socket);
         this.registerAlertHandlers(socket);
@@ -503,6 +511,7 @@ Object.assign(Tenant.prototype, require('./lib/tenant/stickers'));
 Object.assign(Tenant.prototype, require('./lib/tenant/feed'));
 Object.assign(Tenant.prototype, require('./lib/tenant/chatOverlay'));
 Object.assign(Tenant.prototype, require('./lib/tenant/music'));
+Object.assign(Tenant.prototype, require('./lib/tenant/spotify'));
 Object.assign(Tenant.prototype, require('./lib/tenant/king'));
 Object.assign(Tenant.prototype, require('./lib/tenant/zub'));
 Object.assign(Tenant.prototype, require('./lib/tenant/elim'));

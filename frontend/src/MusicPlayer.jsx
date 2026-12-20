@@ -22,7 +22,9 @@ export default function MusicPlayer({ socket, state, enabled, sinkId = '' }) {
   // Por dónde iba la canción según el servidor, y en qué momento de este
   // navegador llegó ese dato (para no depender de que los relojes coincidan).
   const anchorRef = useRef({ elapsedMs: 0, at: 0 });
-  const nowPlaying = state?.nowPlaying || null;
+  // Con Spotify como fuente (ver Music.jsx) la canción suena en la app de
+  // Spotify del streamer: llega sin `streamPath` y aquí no hay nada que tocar.
+  const nowPlaying = state?.nowPlaying?.streamPath ? state.nowPlaying : null;
   const volume = state?.volume ?? 50;
 
   useEffect(() => {

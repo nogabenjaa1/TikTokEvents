@@ -22,6 +22,10 @@
 // dinámico (funciona en cualquier Node >= 18, sin depender de require(esm)).
 const vm = require('vm');
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
 const { Readable } = require('stream');
 
 // Canciones de más de 10 minutos casi siempre son mixes o "1 hora de...":
@@ -56,8 +60,19 @@ class MusicStreamError extends Error {}
 // Se usa UN proxy a la vez (`currentProxy`), no uno al azar por petición: las
 // URLs de audio de googlevideo solo sirven desde la IP que las pidió, así que
 // resolver con una IP y descargar con otra daría 403.
+// Sin MUSIC_YOUTUBE_PROXY se usa lo mismo que el Downloader para YouTube
+// (YTDL_YOUTUBE_PROXY, o las de TikTok si vale "on"): si al Downloader le
+// funciona, a la música también.
+const DOWNLOADER_TRUTHY = new Set(['on', 'true', '1', 'si', 'sí', 'yes']);
+function proxyListFrom(raw) {
+    return String(raw || '').split(',').map((p) => p.trim()).filter((p) => p.includes(':')).map(normalizeProxy).filter(Boolean);
+}
 function configuredProxies() {
-    return String(process.env.MUSIC_YOUTUBE_PROXY || '').split(',').map(normalizeProxy).filter(Boolean);
+    const own = proxyListFrom(process.env.MUSIC_YOUTUBE_PROXY);
+    if (own.length) return own;
+    const downloader = String(process.env.YTDL_YOUTUBE_PROXY || '').trim();
+    if (DOWNLOADER_TRUTHY.has(downloader.toLowerCase())) return proxyListFrom(process.env.YTDL_PROXY);
+    return proxyListFrom(downloader);
 }
 
 // Los proveedores de proxies suelen entregarlos como "host:puerto:usuario:clave"
@@ -431,8 +446,14 @@ function contentLengthOf(format, url) {
 }
 
 function fetchChunk(entry, start, end, signal) {
-    const headers = { ...(ytLib?.Constants?.STREAM_HEADERS || FALLBACK_STREAM_HEADERS), 'user-agent': entry.userAgent };
-    return getFetch()(`${entry.url}&cpn=${entry.cpn}&range=${start}-${end}`, { headers, signal });
+    // Con yt-dlp se usan exactamente las cabeceras que él indica para ese
+    // formato (http_headers); con youtubei.js, las de youtube.com + el
+    // User-Agent del cliente.
+    const headers = entry.headers
+        ? { ...entry.headers }
+        : { ...(ytLib?.Constants?.STREAM_HEADERS || FALLBACK_STREAM_HEADERS), 'user-agent': entry.userAgent };
+    const cpn = entry.cpn ? `&cpn=${entry.cpn}` : '';
+    return getFetch()(`${entry.url}${cpn}&range=${start}-${end}`, { headers, signal });
 }
 
 async function discard(res) {
@@ -493,9 +514,116 @@ function maxRotations() {
     return Number.isInteger(n) && n >= 0 ? Math.min(n, 10) : 4;
 }
 
+// ── yt-dlp ──────────────────────────────────────────────────────────────
+// El mismo binario que usa el Downloader (lo baja scripts/download-ytdlp.js en
+// cada npm install). yt-dlp se actualiza casi a diario contra los cambios de
+// YouTube (clientes que siguen sirviendo, PO token, descifrado), así que se
+// prueba primero; youtubei.js queda de respaldo. Solo se le pide la info del
+// video: el audio lo baja este servidor por el MISMO proxy, porque la URL
+// queda atada a la IP que la pidió.
+const YTDLP_BIN = path.join(__dirname, 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+const YTDLP_TIMEOUT_MS = 60 * 1000;
+
+// Cookies para yt-dlp (formato cookies.txt): MUSIC_YOUTUBE_COOKIE si viene en
+// ese formato, si no las del Downloader (YTDL_YOUTUBE_COOKIES). Se escriben a
+// un archivo temporal una sola vez.
+let ytDlpCookiesFile;
+function ytDlpCookiesPath() {
+    if (ytDlpCookiesFile !== undefined) return ytDlpCookiesFile;
+    ytDlpCookiesFile = null;
+    const raw = [process.env.MUSIC_YOUTUBE_COOKIE, process.env.YTDL_YOUTUBE_COOKIES]
+        .map((v) => String(v || '').replace(/\\n/g, '\n').trim())
+        .find((v) => v.includes('\t'));
+    if (!raw) return null;
+    try {
+        const file = path.join(os.tmpdir(), `tkc-music-cookies-${process.pid}.txt`);
+        fs.writeFileSync(file, `${raw}\n`, { mode: 0o600 });
+        ytDlpCookiesFile = file;
+    } catch (err) {
+        console.warn('[Música] No se pudieron preparar las cookies para yt-dlp:', err.message);
+    }
+    return ytDlpCookiesFile;
+}
+
+function runYtDlp(args) {
+    return new Promise((resolve, reject) => {
+        execFile(YTDLP_BIN, args, { timeout: YTDLP_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+            if (!err) return resolve(stdout);
+            // La última línea "ERROR: ..." es el motivo útil; nunca se incluye
+            // la línea de comandos (lleva la contraseña del proxy).
+            const lines = String(stderr || '').split('\n').map((l) => l.trim()).filter(Boolean);
+            const reason = [...lines].reverse().find((l) => l.startsWith('ERROR:')) || lines[lines.length - 1]
+                || (err.killed ? 'tardó demasiado' : `código ${err.code}`);
+            reject(new Error(reason
+                .replace(/^ERROR:\s*(\[youtube\]\s*[\w-]+:\s*)?/, '')
+                .replace(/\s*Use --cookies[\s\S]*$/, '') // ayuda de yt-dlp: no aporta en el log
+                .slice(0, 300)));
+        });
+    });
+}
+
+// De la info de yt-dlp, el formato solo de audio que se va a usar (mismo
+// criterio de calidad que pickAudioFormat), o null.
+function pickYtDlpFormat(info) {
+    const candidates = (info?.formats || []).filter((f) => f && f.url
+        && f.vcodec === 'none' && f.acodec && f.acodec !== 'none'
+        && (!f.protocol || f.protocol === 'https' || f.protocol === 'http'));
+    // Los "-drc" (rango dinámico comprimido) solo si no hay otros.
+    const plain = candidates.filter((f) => !/drc/i.test(String(f.format_id || '')));
+    const list = (plain.length ? plain : candidates).map((f) => ({
+        source: f,
+        has_audio: true,
+        has_video: false,
+        bitrate: Math.round(Number(f.abr || f.tbr || 0) * 1000),
+        mime_type: f.ext === 'webm' ? 'audio/webm' : 'audio/mp4',
+    }));
+    return pickAudioFormat(list)?.source || null;
+}
+
+function entryFromYtDlpFormat(format) {
+    const headers = {};
+    for (const [name, value] of Object.entries(format.http_headers || {})) {
+        if (typeof value === 'string') headers[name.toLowerCase()] = value;
+    }
+    const contentLength = Number(format.filesize) > 0 ? Number(format.filesize) : contentLengthOf({}, format.url);
+    if (!contentLength) return null;
+    return {
+        url: format.url,
+        client: `yt-dlp ${format.format_id || ''}`.trim(),
+        headers,
+        userAgent: headers['user-agent'] || DESKTOP_USER_AGENT,
+        mimeType: format.ext === 'webm' ? 'audio/webm' : 'audio/mp4',
+        contentLength,
+    };
+}
+
+async function resolveWithYtDlp(videoId) {
+    if (!fs.existsSync(YTDLP_BIN)) throw new Error('yt-dlp no está instalado');
+    const args = ['--dump-json', '--skip-download', '--no-playlist', '--no-warnings'];
+    const proxy = getProxy();
+    if (proxy) args.push('--proxy', proxy);
+    const cookies = ytDlpCookiesPath();
+    if (cookies) args.push('--cookies', cookies);
+    args.push('--', `https://www.youtube.com/watch?v=${videoId}`);
+    const info = JSON.parse(await runYtDlp(args));
+    const format = pickYtDlpFormat(info);
+    if (!format) throw new Error('sin formato de audio');
+    const entry = entryFromYtDlpFormat(format);
+    if (!entry) throw new Error('formato sin tamaño');
+    return entry;
+}
+
 async function tryResolveAudioUrl(videoId) {
-    const yt = await getClient();
     const failures = [];
+    try {
+        const entry = await resolveWithYtDlp(videoId);
+        const rejected = await probeAudioUrl(entry);
+        if (!rejected) return { entry, failures };
+        failures.push(`${entry.client}: ${rejected}`);
+    } catch (err) {
+        failures.push(`yt-dlp: ${err.message}`);
+    }
+    const yt = await getClient();
     for (const client of STREAM_CLIENTS) {
         try {
             const info = await yt.getBasicInfo(videoId, { client });
@@ -627,5 +755,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS, isIpFailure, isNetworkError },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy, withNewSession, parseCookies, parseRange, contentLengthOf, rememberAudioUrl, pickAudioFormat, probeRanges, STREAM_CLIENTS, isIpFailure, isNetworkError, pickYtDlpFormat, entryFromYtDlpFormat, configuredProxies },
 };

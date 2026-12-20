@@ -2,8 +2,10 @@
 // la cola que reproduce el panel (o el overlay con &audio=1).
 // Métodos de Tenant (se agregan a su prototipo en tenant.js).
 //
-// Disponible para TODAS las licencias, prueba gratis incluida: ya no depende
-// de una cuenta de Spotify ni de un plan.
+// Disponible para TODAS las licencias, prueba gratis incluida. La fuente
+// (`musicSettings.source`) es YouTube por defecto; quien tenga Spotify
+// Premium puede elegir Spotify en la pestaña Música y entonces los comandos y
+// los botones del panel pasan a lib/tenant/spotify.js.
 //
 // El servidor es el dueño del reloj: decide qué suena, desde cuándo y cuándo
 // pasa a la siguiente (un setTimeout con la duración que dio YouTube). Los
@@ -26,6 +28,7 @@ const {
 } = require('../musicQueue');
 
 const DEFAULT_VOLUME = 50;
+const MUSIC_SOURCES = ['youtube', 'spotify'];
 
 // Ajustes guardados o recibidos del panel, siempre dentro de rango. `current`
 // da los valores para lo que no venga (mismo criterio que antes con Spotify).
@@ -41,13 +44,14 @@ function sanitizeMusicSettings(raw, current) {
         volume: s.volume !== undefined
             ? Math.max(0, Math.min(100, Math.round(Number(s.volume) || 0)))
             : (current.volume ?? DEFAULT_VOLUME),
+        source: MUSIC_SOURCES.includes(s.source) ? s.source : (MUSIC_SOURCES.includes(current.source) ? current.source : 'youtube'),
     };
 }
 
 function defaultMusicSettings() {
     return {
         enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1,
-        maxQueueSize: MUSIC_QUEUE_DISPLAY_SIZE_DEFAULT, volume: DEFAULT_VOLUME,
+        maxQueueSize: MUSIC_QUEUE_DISPLAY_SIZE_DEFAULT, volume: DEFAULT_VOLUME, source: 'youtube',
     };
 }
 
@@ -73,8 +77,10 @@ module.exports = {
     // para que cada reproductor calcule por dónde va sin depender de que su
     // reloj coincida con el del servidor.
     getMusicPublicState() {
+        if (this.usesSpotify?.()) return this.getSpotifyQueuePublicState();
         const np = this.musicState.nowPlaying;
         return {
+            source: 'youtube',
             nowPlaying: np ? {
                 ...publicMusicRequest(np),
                 streamPath: `/api/music/stream/${encodeURIComponent(np.streamToken)}`,
@@ -126,6 +132,13 @@ module.exports = {
             return;
         }
         if (!username) return;
+
+        // Con Spotify como fuente, los mismos comandos van a la cola real
+        // del streamer (ver lib/tenant/spotify.js).
+        if (this.usesSpotify?.()) {
+            this.processSpotifyCommand(comment, data, identity);
+            return;
+        }
 
         if (/^!skip\s*$/i.test(comment)) {
             if (!this.isAuthorizedForMusicCommands(data, identity)) {
@@ -302,19 +315,61 @@ module.exports = {
         this.musicGen += 1;
     },
 
+    // Cambio de fuente desde el panel. Al pasar a Spotify se corta la cola de
+    // YouTube (si no, seguiría sonando en el panel encima de Spotify) y se
+    // lee lo que suena en Spotify; al volver a YouTube se deja de leer
+    // Spotify. Las pedidas por chat de la fuente anterior no se mudan: cada
+    // una vive en su propia cola.
+    switchMusicSource(previousSource) {
+        console.log(`[${this.logId}] [MÚSICA] Fuente: ${previousSource || 'youtube'} -> ${this.musicSettings.source}.`);
+        if (this.usesSpotify?.()) {
+            this.clearMusicTimer();
+            this.musicGen += 1;
+            this.musicStarting = false;
+            this.musicState = { queue: [], nowPlaying: null };
+            this.maybeStartSpotifyPolling?.().catch?.(() => {});
+        } else {
+            this.stopSpotifyQueuePolling?.();
+        }
+        this.broadcastMusicState();
+    },
+
     // Handlers de socket de esta área (los registra attachSocket en tenant.js).
     registerMusicHandlers(socket) {
         // Solo el panel controla la música; los overlays de OBS (clave de
         // solo lectura) únicamente avisan si el audio falló.
         const isPanel = () => socket.authMethod === 'jwt';
 
-        socket.on('music_skip', () => { if (isPanel()) this.playNextSong().catch(() => {}); });
-        socket.on('music_pause', () => { if (isPanel()) this.pauseMusic(); });
-        socket.on('music_resume', () => { if (isPanel()) this.resumeMusic(); });
-        socket.on('clear_music_queue', () => { if (isPanel()) this.clearMusic(); });
+        // Cada botón actúa sobre la fuente elegida: la cola de YouTube que
+        // maneja el servidor o la reproducción real de Spotify.
+        const onSpotify = () => this.usesSpotify?.();
+        socket.on('music_skip', () => {
+            if (!isPanel()) return;
+            if (onSpotify()) this.skipSpotifyTrack().catch(() => {});
+            else this.playNextSong().catch(() => {});
+        });
+        socket.on('music_pause', () => {
+            if (!isPanel()) return;
+            if (onSpotify()) this.pauseSpotify().catch(() => {});
+            else this.pauseMusic();
+        });
+        socket.on('music_resume', () => {
+            if (!isPanel()) return;
+            if (onSpotify()) this.resumeSpotify().catch(() => {});
+            else this.resumeMusic();
+        });
+        socket.on('clear_music_queue', () => {
+            if (!isPanel()) return;
+            if (onSpotify()) this.clearSpotifyRequests();
+            else this.clearMusic();
+        });
 
         socket.on('remove_music_request', (id) => {
             if (!isPanel()) return;
+            if (onSpotify()) {
+                this.removeSpotifyRequest(id);
+                return;
+            }
             const before = this.musicState.queue.length;
             this.musicState.queue = this.musicState.queue.filter((r) => r.id !== Number(id));
             if (this.musicState.queue.length !== before) this.broadcastMusicState();
@@ -334,9 +389,16 @@ module.exports = {
         socket.on('update_music_settings', (newSettings) => {
             if (!isPanel()) return;
             const previousVolume = this.musicSettings.volume;
+            const previousSource = this.musicSettings.source;
             this.musicSettings = sanitizeMusicSettings(newSettings, this.musicSettings);
             this.broadcast.emit('music_settings_update', this.getMusicSettingsPublicState());
-            if (this.musicSettings.volume !== previousVolume || newSettings?.maxQueueSize !== undefined) this.broadcastMusicState();
+            if (this.musicSettings.source !== previousSource) {
+                this.switchMusicSource(previousSource);
+            } else if (this.musicSettings.volume !== previousVolume || newSettings?.maxQueueSize !== undefined) {
+                // Con Spotify el volumen es el de su reproductor real.
+                if (this.usesSpotify?.() && this.musicSettings.volume !== previousVolume) this.setSpotifyVolume(this.musicSettings.volume).catch(() => {});
+                this.broadcastMusicState();
+            }
             // Que sobreviva a un reinicio y a entrar desde otro dispositivo.
             // Se guarda en la misma columna que usaban los ajustes de Spotify.
             db.setMusicSettings(this.licenseId, this.musicSettings).catch((err) => {

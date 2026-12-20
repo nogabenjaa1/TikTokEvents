@@ -739,6 +739,17 @@ export default function LicenseManager({ onSessionInvalid }) {
                   @{lic.username} {lic.isAdmin && <span className="text-yellow-400 text-[10px] ml-1">ADMIN</span>}
                   {lic.multiDevice && <span className="text-emerald-400 text-[10px] ml-1">MULTI-DISPOSITIVO</span>}
                   {lic.diceWinBonusUnlocked && <span className="text-pink-400 text-[10px] ml-1">WIN BONUS</span>}
+                  {/* Spotify (fuente opcional de !play): quién tiene hoy cupo en la
+                      app de la plataforma — es a quien hay que cargar en User
+                      Management del dashboard de Spotify — y a qué cuenta está
+                      vinculada (el tope de Spotify cuenta cuentas DISTINTAS). */}
+                  {lic.spotifySharedSlot && <span className="text-green-400 text-[10px] ml-1">CUPO SPOTIFY</span>}
+                  {lic.spotifyAccount && (
+                    <span className="text-green-400 text-[10px] ml-1">
+                      {lic.spotifyAccount.displayName || 'cuenta vinculada'}{lic.spotifyAccount.ownApp ? ' (app propia)' : ''}
+                      {lic.spotifyAccount.sharedWith?.length > 0 && ` · misma cuenta que ${lic.spotifyAccount.sharedWith.map(name => `@${name}`).join(', ')}`}
+                    </span>
+                  )}
                 </span>
                 <span key={status.id} className={`tkc-pop text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-md border shrink-0 ${status.className}`}>{status.label}</span>
               </div>

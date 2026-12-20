@@ -86,6 +86,23 @@ function verifySession(token) {
     return decoded;
 }
 
+// El `state` del OAuth de Spotify (ver /api/spotify/connect y /callback en
+// server.js): viaja por una redirección de navegador de ida y vuelta por
+// afuera de nuestro dominio, así que no puede llevar la licencia en claro
+// (cualquiera podría armar un callback falso apuntando a otra licencia) —
+// va firmada y vence rápido (5 min alcanza de sobra para el ida-y-vuelta
+// real a accounts.spotify.com).
+function signSpotifyState(licenseId) {
+    return jwt.sign({ typ: 'spotify_state', licenseId }, JWT_SECRET, { expiresIn: '5m' });
+}
+
+function verifySpotifyState(state) {
+    const decoded = jwt.verify(state, JWT_SECRET, { algorithms: JWT_ALGORITHMS }); // lanza si es inválido/expiró
+    // Una sesión (que dura meses) no vale como `state` aunque esté bien firmada.
+    if (decoded.typ !== 'spotify_state' || !decoded.licenseId) throw new Error('Tipo de token inválido');
+    return decoded.licenseId;
+}
+
 // Pase para escuchar UNA canción de la cola de !play (ver /api/music/stream
 // en server.js): el <audio> del panel o del overlay no puede mandar
 // cabeceras, así que el permiso viaja en la URL. Por eso no es la sesión ni
@@ -246,7 +263,7 @@ async function socketAuthMiddleware(socket, next) {
 
 module.exports = {
     hashKey, keyPrefix, computeExpiresAt, isLicenseValid, sanitizeAlias, generateLabeledKey,
-    generateSessionId, signSession, verifySession, signMusicStreamToken, verifyMusicStreamToken, checkTokenStatus, resolveFromToken, resolveFromRawKey,
+    generateSessionId, signSession, verifySession, signSpotifyState, verifySpotifyState, signMusicStreamToken, verifyMusicStreamToken, checkTokenStatus, resolveFromToken, resolveFromRawKey,
     overlayTokenFor, resolveFromOverlayToken, OVERLAY_TOKEN_PREFIX,
     requireAuth, requireAdmin, socketAuthMiddleware,
 };

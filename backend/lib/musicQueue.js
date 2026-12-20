@@ -41,6 +41,7 @@ function publicMusicRequest(request) {
         albumArt: request.albumArt,
         durationSec: request.durationSec,
         requestedBy: request.requestedBy,
+        auto: Boolean(request.auto),
     };
 }
 

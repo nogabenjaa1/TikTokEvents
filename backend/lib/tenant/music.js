@@ -7,10 +7,18 @@
 // Premium puede elegir Spotify en la pestaña Música y entonces los comandos y
 // los botones del panel pasan a lib/tenant/spotify.js.
 //
-// El servidor es el dueño del reloj: decide qué suena, desde cuándo y cuándo
-// pasa a la siguiente (un setTimeout con la duración que dio YouTube). Los
-// reproductores solo siguen ese estado: si hay varios abiertos, todos van
-// sincronizados, y si no hay ninguno la cola igual avanza.
+// El servidor es el dueño de la cola: decide qué suena y cuándo pasa a la
+// siguiente. Dos formas de reproducir (MUSIC_PLAYBACK):
+//   - "embed" (por defecto): el reproductor oficial de YouTube (IFrame API)
+//     en el panel o el overlay. No se baja nada en el servidor, arranca al
+//     instante, pero YouTube puede meter anuncios (los decide él según el
+//     video). Como un anuncio corre el final, el reproductor avisa cuándo
+//     empezó de verdad (music_track_playing) y cuándo terminó
+//     (music_track_ended); el timer del servidor queda de red de seguridad.
+//   - "server": yt-dlp baja el audio y /api/music/stream lo sirve (sin
+//     anuncios, pero tarda en arrancar y gasta ancho de banda del servidor).
+// Con la cola vacía, la reproducción automática (musicSettings.autoplay)
+// sigue con la "radio" de YouTube Music a partir de la última que sonó.
 const db = require('../../db');
 const auth = require('../../auth');
 const youtubeMusic = require('../../youtubeMusic');
@@ -29,6 +37,15 @@ const {
 
 const DEFAULT_VOLUME = 50;
 const MUSIC_SOURCES = ['youtube', 'spotify'];
+// Cuántas de las últimas que sonaron no se repiten en la reproducción automática.
+const MUSIC_HISTORY_MAX = 50;
+// Con el reproductor de YouTube, margen extra del timer de seguridad por si un
+// anuncio corrió la canción y ningún reproductor avisó que terminó.
+const EMBED_SAFETY_MS = 90 * 1000;
+
+function playbackMode() {
+    return String(process.env.MUSIC_PLAYBACK || '').trim().toLowerCase() === 'server' ? 'server' : 'embed';
+}
 
 // Ajustes guardados o recibidos del panel, siempre dentro de rango. `current`
 // da los valores para lo que no venga (mismo criterio que antes con Spotify).
@@ -45,19 +62,21 @@ function sanitizeMusicSettings(raw, current) {
             ? Math.max(0, Math.min(100, Math.round(Number(s.volume) || 0)))
             : (current.volume ?? DEFAULT_VOLUME),
         source: MUSIC_SOURCES.includes(s.source) ? s.source : (MUSIC_SOURCES.includes(current.source) ? current.source : 'youtube'),
+        autoplay: s.autoplay !== undefined ? Boolean(s.autoplay) : Boolean(current.autoplay),
     };
 }
 
 function defaultMusicSettings() {
     return {
         enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1,
-        maxQueueSize: MUSIC_QUEUE_DISPLAY_SIZE_DEFAULT, volume: DEFAULT_VOLUME, source: 'youtube',
+        maxQueueSize: MUSIC_QUEUE_DISPLAY_SIZE_DEFAULT, volume: DEFAULT_VOLUME, source: 'youtube', autoplay: false,
     };
 }
 
 module.exports = {
     sanitizeMusicSettings,
     defaultMusicSettings,
+    playbackMode,
 
     // Estado inicial (lo llama el constructor de Tenant). `queue`: pedidos en
     // espera, en orden. `nowPlaying`: lo que suena (con startedAt/paused y el
@@ -71,6 +90,8 @@ module.exports = {
         this.musicGen = 0;
         this.musicStarting = false;
         this.musicSettings = defaultMusicSettings();
+        // Las últimas que sonaron (videoId), la más reciente al final.
+        this.musicHistory = [];
     },
 
     // Lo que reciben el panel y los overlays. `serverNow` va con el avance
@@ -83,7 +104,8 @@ module.exports = {
             source: 'youtube',
             nowPlaying: np ? {
                 ...publicMusicRequest(np),
-                streamPath: `/api/music/stream/${encodeURIComponent(np.streamToken)}`,
+                player: np.streamToken ? 'server' : 'embed',
+                ...(np.streamToken ? { streamPath: `/api/music/stream/${encodeURIComponent(np.streamToken)}` } : {}),
                 paused: np.paused,
                 elapsedMs: elapsedMs(np),
                 serverNow: Date.now(),
@@ -183,7 +205,7 @@ module.exports = {
         console.log(`[${this.logId}] [MÚSICA] !play "${query}" de @${username} — buscando en YouTube...`);
         let song;
         try {
-            song = await youtubeMusic.searchSong(query);
+            song = await youtubeMusic.searchSong(query, { embeddableOnly: playbackMode() === 'embed' });
         } catch (err) {
             console.error(`[${this.logId}] [MÚSICA] Búsqueda de "${query}" falló:`, err.message);
             this.musicNotice('No se pudo buscar en YouTube en este momento. Intenta de nuevo en un rato.');
@@ -220,43 +242,115 @@ module.exports = {
         this.clearMusicTimer();
         const np = this.musicState.nowPlaying;
         if (!np || np.paused) return;
+        const safety = np.streamToken ? 0 : EMBED_SAFETY_MS;
         this.musicTimer = setTimeout(() => {
             this.musicTimer = null;
             this.playNextSong().catch((err) => console.error(`[${this.logId}] [MÚSICA] No se pudo pasar a la siguiente:`, err.message));
-        }, remainingMs(np));
+        }, remainingMs(np) + safety);
         if (this.musicTimer.unref) this.musicTimer.unref();
     },
 
-    // Pasa a la siguiente de la cola (o a nada). Antes de anunciarla se
-    // comprueba que su audio se pueda obtener: si YouTube no la deja
-    // reproducir, se avisa y se prueba con la que sigue.
+    // Pasa a la siguiente de la cola (o a nada). Con el audio servido por el
+    // servidor, antes de anunciarla se comprueba que se pueda bajar: si
+    // YouTube no la deja, se avisa y se prueba con la que sigue. Con el
+    // reproductor de YouTube se anuncia al instante (si el video no se puede
+    // insertar, el reproductor avisa con music_playback_error).
     async playNextSong() {
         this.clearMusicTimer();
         const gen = ++this.musicGen;
         this.musicState.nowPlaying = null;
         this.musicStarting = false;
+        const mode = playbackMode();
+        let autoTried = false;
 
-        while (this.musicState.queue.length) {
-            const next = this.musicState.queue.shift();
-            this.musicStarting = true;
-            this.broadcastMusicState();
-            try {
-                await youtubeMusic.resolveAudioUrl(next.videoId);
-            } catch (err) {
-                if (gen !== this.musicGen) return; // se saltó o se vació mientras tanto
-                console.error(`[${this.logId}] [MÚSICA] "${next.title}" no se puede reproducir:`, err.message);
-                this.musicNotice(`"${next.title}" no se pudo reproducir desde YouTube: se pasa a la siguiente.`);
-                continue;
+        for (;;) {
+            if (!this.musicState.queue.length) {
+                if (autoTried) break;
+                autoTried = true;
+                const queued = await this.queueAutoplaySong(gen);
+                if (gen !== this.musicGen) return;
+                if (!queued) break;
             }
-            if (gen !== this.musicGen) return;
+            const next = this.musicState.queue.shift();
+            let streamToken;
+            if (mode === 'server') {
+                this.musicStarting = true;
+                this.broadcastMusicState();
+                try {
+                    await youtubeMusic.resolveAudioUrl(next.videoId);
+                } catch (err) {
+                    if (gen !== this.musicGen) return; // se saltó o se vació mientras tanto
+                    console.error(`[${this.logId}] [MÚSICA] "${next.title}" no se puede reproducir:`, err.message);
+                    this.musicNotice(`"${next.title}" no se pudo reproducir desde YouTube: se pasa a la siguiente.`);
+                    continue;
+                }
+                if (gen !== this.musicGen) return;
+                streamToken = auth.signMusicStreamToken(this.licenseId, next.videoId);
+            }
             this.musicStarting = false;
-            this.musicState.nowPlaying = startTrack(next, { streamToken: auth.signMusicStreamToken(this.licenseId, next.videoId) });
-            console.log(`[${this.logId}] [MÚSICA] Sonando: "${next.title}" (pedida por @${next.requestedBy}).`);
+            this.musicState.nowPlaying = startTrack(next, { streamToken });
+            this.rememberPlayed(next.videoId);
+            console.log(`[${this.logId}] [MÚSICA] Sonando: "${next.title}" (${next.auto ? 'automática' : `pedida por @${next.requestedBy}`}).`);
             this.scheduleMusicAdvance();
             this.broadcastMusicState();
+            // Con el audio por el servidor, la siguiente se va bajando ya para
+            // que arranque sin espera.
+            if (mode === 'server' && this.musicState.queue[0]) {
+                youtubeMusic.resolveAudioUrl(this.musicState.queue[0].videoId).catch(() => {});
+            }
             return;
         }
         this.musicStarting = false;
+        this.broadcastMusicState();
+    },
+
+    rememberPlayed(videoId) {
+        this.musicHistory = [...this.musicHistory.filter((id) => id !== videoId), videoId].slice(-MUSIC_HISTORY_MAX);
+    },
+
+    // Reproducción automática: con la cola vacía, agrega una parecida a la
+    // última que sonó. true si agregó una.
+    async queueAutoplaySong(gen) {
+        const last = this.musicHistory[this.musicHistory.length - 1];
+        if (!this.musicSettings.autoplay || !last || this.usesSpotify?.()) return false;
+        this.musicStarting = true;
+        this.broadcastMusicState();
+        let song = null;
+        try {
+            song = await youtubeMusic.relatedSong(last, this.musicHistory, { embeddableOnly: playbackMode() === 'embed' });
+        } catch (err) {
+            console.error(`[${this.logId}] [MÚSICA] Reproducción automática:`, err.message);
+        }
+        this.musicStarting = false;
+        if (gen !== this.musicGen || !song || this.musicState.queue.length) return Boolean(song && this.musicState.queue.length);
+        const request = createMusicRequest({ id: ++this.musicCounter, song, username: '' });
+        request.auto = true;
+        this.musicState.queue.push(request);
+        return true;
+    },
+
+    // El reproductor de YouTube no puede insertar este video (el dueño lo
+    // prohibió fuera de YouTube): se busca otra versión de la misma canción
+    // una sola vez antes de pasar a la siguiente.
+    async replaceBlockedTrack(np) {
+        const gen = this.musicGen;
+        let alt = null;
+        try {
+            alt = await youtubeMusic.searchSong(`${np.title} ${np.artist}`.trim(), { exclude: [np.videoId], videosOnly: true, embeddableOnly: true });
+        } catch (err) {
+            console.error(`[${this.logId}] [MÚSICA] No se encontró otra versión de "${np.title}":`, err.message);
+        }
+        if (gen !== this.musicGen || this.musicState.nowPlaying?.id !== np.id) return;
+        if (!alt) {
+            this.musicNotice(`"${np.title}" no se puede reproducir fuera de YouTube: se pasa a la siguiente.`);
+            this.playNextSong().catch(() => {});
+            return;
+        }
+        console.log(`[${this.logId}] [MÚSICA] "${np.title}" no se puede insertar; se usa otra versión: "${alt.title}" (${alt.artist}).`);
+        const request = { ...createMusicRequest({ id: ++this.musicCounter, song: alt, username: np.requestedBy }), auto: np.auto, altTried: true };
+        this.musicState.nowPlaying = startTrack(request, {});
+        this.rememberPlayed(alt.videoId);
+        this.scheduleMusicAdvance();
         this.broadcastMusicState();
     },
 
@@ -294,7 +388,8 @@ module.exports = {
             this.broadcastMusicState();
             return;
         }
-        if (!np && !this.musicStarting && this.musicState.queue.length) {
+        const canAutoplay = this.musicSettings.autoplay && this.musicHistory.length;
+        if (!np && !this.musicStarting && (this.musicState.queue.length || canAutoplay)) {
             this.playNextSong().catch(() => {});
         }
     },
@@ -378,12 +473,38 @@ module.exports = {
         // Un reproductor no pudo cargar el audio de la canción `id`. Varios
         // reproductores pueden avisar a la vez: solo cuenta si `id` sigue
         // siendo la que suena (el primero la salta, los demás llegan tarde).
-        socket.on('music_playback_error', (id) => {
+        socket.on('music_playback_error', (id, reason) => {
             const np = this.musicState.nowPlaying;
             if (!np || np.id !== Number(id)) return;
+            if (reason === 'embed_blocked' && !np.streamToken && !np.altTried) {
+                np.altTried = true;
+                this.replaceBlockedTrack(np).catch(() => {});
+                return;
+            }
             console.error(`[${this.logId}] [MÚSICA] Un reproductor no pudo cargar "${np.title}": se salta.`);
             this.musicNotice(`"${np.title}" no se pudo reproducir: se pasa a la siguiente.`);
             this.playNextSong().catch(() => {});
+        });
+
+        // Reproductor de YouTube: terminó la canción `id`. Varios pueden
+        // avisar: solo cuenta el primero, y no si apenas empezó (un
+        // reproductor que falla al cargar no debe saltarse la canción).
+        socket.on('music_track_ended', (id) => {
+            const np = this.musicState.nowPlaying;
+            if (!np || np.id !== Number(id) || np.paused || elapsedMs(np) < 5000) return;
+            this.playNextSong().catch(() => {});
+        });
+
+        // Reproductor de YouTube: la canción `id` empezó a sonar de verdad en
+        // el segundo `positionSec` (después del anuncio, si hubo). Se corre el
+        // reloj para que el timer de seguridad y los reproductores que se
+        // abran después vayan donde va la música.
+        socket.on('music_track_playing', (id, positionSec) => {
+            const np = this.musicState.nowPlaying;
+            const position = Number(positionSec);
+            if (!np || np.id !== Number(id) || np.paused || np.streamToken || !Number.isFinite(position) || position < 0) return;
+            np.startedAt = Date.now() - Math.min(position, np.durationSec) * 1000;
+            this.scheduleMusicAdvance();
         });
 
         socket.on('update_music_settings', (newSettings) => {

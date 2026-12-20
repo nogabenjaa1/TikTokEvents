@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import YouTubePlayer from './YouTubePlayer';
 import { backendUrl } from './auth';
 import { routeToSink } from './alertMonitor';
 
@@ -17,7 +18,7 @@ import { routeToSink } from './alertMonitor';
 // adelantar o atrasar el audio (más chico se notan saltos por la latencia).
 const MAX_DRIFT_SECONDS = 4;
 
-export default function MusicPlayer({ socket, state, enabled, sinkId = '' }) {
+function ServerAudioPlayer({ socket, state, enabled, sinkId = '' }) {
   const audioRef = useRef(null);
   // Por dónde iba la canción según el servidor, y en qué momento de este
   // navegador llegó ese dato (para no depender de que los relojes coincidan).
@@ -115,4 +116,19 @@ export default function MusicPlayer({ socket, state, enabled, sinkId = '' }) {
   }, [enabled, nowPlaying]);
 
   return null;
+}
+
+// Cada canción dice cómo se reproduce (ver backend/lib/tenant/music.js):
+// `player: 'embed'` con el reproductor oficial de YouTube (YouTubePlayer.jsx)
+// o con `streamPath` por el audio que sirve el servidor. Con Spotify como
+// fuente no hay nada que tocar aquí: suena en la app de Spotify.
+export default function MusicPlayer({ socket, state, enabled, sinkId = '' }) {
+  const youtube = state?.source !== 'spotify';
+  const embedTrack = youtube && state?.nowPlaying?.player === 'embed' ? state.nowPlaying : null;
+  return (
+    <>
+      <ServerAudioPlayer socket={socket} state={youtube ? state : null} enabled={enabled} sinkId={sinkId} />
+      <YouTubePlayer socket={socket} nowPlaying={embedTrack} volume={state?.volume} enabled={enabled} />
+    </>
+  );
 }

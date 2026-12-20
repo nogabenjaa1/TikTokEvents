@@ -61,11 +61,13 @@ test('live streams and hour-long mixes are skipped', () => {
 });
 
 test('the player script runs in its own context and only returns what the decipher asked for', () => {
-  const script = { output: 'var exportedVars = {}; function process(n, sp, s) { return { n: n + "!", sig: typeof require + "/" + typeof globalThis.process }; }' };
+  // Misma forma que arma youtubei.js: variables del reproductor, la función
+  // process y un `return process(...)` al final (cuerpo de función).
+  const script = { output: 'var exportedVars = {}; function process(n, sp, s) { return { n: n + "!", sig: typeof require + "/" + typeof globalThis.process }; }\nreturn process("abc", "", "");' };
   const result = yt.evaluatePlayerScript(script, { n: 'abc' });
   assert.equal(result.n, 'abc!');
-  assert.equal(result.sig, 'undefined/function', 'no require from the server; `process` there is only the script function');
-  assert.throws(() => yt.evaluatePlayerScript({ output: 'function process(){ while(true){} }' }, {}), /timed out/);
+  assert.equal(result.sig, 'undefined/undefined', 'ni require ni el process de Node: process es solo la función del script');
+  assert.throws(() => yt.evaluatePlayerScript({ output: 'function process(){ while(true){} }\nreturn process();' }, {}), /timed out/);
 });
 
 // ── Tenant: commands, queue and clock ──────────────

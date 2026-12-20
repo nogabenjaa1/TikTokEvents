@@ -172,8 +172,12 @@ function getFetch() {
 // nada del servidor. `vm` no es un aislamiento de seguridad completo, pero el
 // código viene de youtube.com por HTTPS: el riesgo es el mismo que asume
 // yt-dlp al ejecutar el mismo reproductor.
-function evaluatePlayerScript(data, env) {
-    const code = `${data.output}\nprocess(${JSON.stringify(env.n ?? '')}, ${JSON.stringify(env.sp ?? '')}, ${JSON.stringify(env.sig ?? '')});`;
+//
+// youtubei.js ya agrega al final `return process(n, sp, s)` (ver
+// getNsigProcessorFn en sus Utils): el código es el CUERPO de una función, no
+// un script suelto, así que se envuelve en una función que se llama al tiro.
+function evaluatePlayerScript(data) {
+    const code = `(function () {\n${data.output}\n})()`;
     const sandbox = vm.createContext({ URL, URLSearchParams });
     return vm.runInContext(code, sandbox, { timeout: 5000 });
 }
@@ -217,13 +221,21 @@ async function createClient() {
     if (Log && Log.setLevel && Log.Level) Log.setLevel(Log.Level.ERROR);
     const customFetch = getFetch();
     const cookie = parseCookies(process.env.MUSIC_YOUTUBE_COOKIE);
-    return Innertube.create({
+    const options = {
         retrieve_player: true,
-        generate_session_locally: true,
         cache: new UniversalCache(false),
         fetch: customFetch,
         ...(cookie ? { cookie } : {}),
-    });
+    };
+    // Sesión real pedida a YouTube (visitorData de verdad): con una generada
+    // en local, el cliente TV responde "The page needs to be reloaded". Si
+    // pedirla falla, se cae a la local para que al menos la búsqueda siga.
+    try {
+        return await Innertube.create({ ...options, generate_session_locally: false });
+    } catch (err) {
+        console.warn('[Música] No se pudo pedir la sesión a YouTube, se genera en local:', err.message);
+        return Innertube.create({ ...options, generate_session_locally: true });
+    }
 }
 
 // Una sola sesión compartida por todas las licencias. Si falla al crearse, se
@@ -420,13 +432,14 @@ function probeRanges(total) {
     return [first, [total - 1024, total - 1]];
 }
 
+// null si sirve; si no, el motivo (status y rango) para el log.
 async function probeAudioUrl(entry) {
     for (const [start, end] of probeRanges(entry.contentLength)) {
         const res = await fetchChunk(entry, start, end);
         await discard(res);
-        if (!res.ok) return false;
+        if (!res.ok) return `googlevideo respondió ${res.status} al rango ${start}-${end}`;
     }
-    return true;
+    return null;
 }
 
 // Cabecera Range del navegador -> { start, end } dentro de [0, total), null si
@@ -487,8 +500,9 @@ async function tryResolveAudioUrl(videoId) {
                 mimeType: String(format.mime_type || 'audio/webm').split(';')[0],
                 contentLength,
             };
-            if (!(await probeAudioUrl(entry))) {
-                failures.push(`${client}: googlevideo rechazó la URL`);
+            const rejected = await probeAudioUrl(entry);
+            if (rejected) {
+                failures.push(`${client}: ${rejected}`);
                 continue;
             }
             return { entry, failures };

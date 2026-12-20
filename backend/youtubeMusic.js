@@ -48,8 +48,25 @@ class MusicStreamError extends Error {}
 // criterio que YTDL_YOUTUBE_PROXY del Downloader: una o varias URLs separadas
 // por comas, se usa una al azar. Sin la variable va directo.
 function pickProxy() {
-    const list = String(process.env.MUSIC_YOUTUBE_PROXY || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const list = String(process.env.MUSIC_YOUTUBE_PROXY || '').split(',').map(normalizeProxy).filter(Boolean);
     return list.length ? list[Math.floor(Math.random() * list.length)] : null;
+}
+
+// Los proveedores de proxies suelen entregarlos como "host:puerto:usuario:clave"
+// (o "host:puerto"), no como URL. Se aceptan las tres formas y se devuelve
+// siempre una URL http:// con usuario y clave escapados.
+function normalizeProxy(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return null;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value;
+    const parts = value.split(':');
+    if (parts.length === 2) return `http://${parts[0]}:${parts[1]}`;
+    if (parts.length >= 4) {
+        const [host, port, user, ...rest] = parts;
+        const pass = rest.join(':');
+        return `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`;
+    }
+    return null;
 }
 
 // Un agente por URL de proxy (reusa las conexiones entre peticiones).
@@ -294,5 +311,5 @@ module.exports = {
     MusicSearchError,
     MusicStreamError,
     // Para las pruebas.
-    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript },
+    _internal: { fromMusicItem, fromVideo, smallestThumbnail, isPlayableDuration, evaluatePlayerScript, normalizeProxy },
 };

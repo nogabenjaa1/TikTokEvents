@@ -267,3 +267,12 @@ test('settings saved while the music was Spotify still load, with a default volu
   const result = proto.sanitizeMusicSettings(legacy, proto.defaultMusicSettings());
   assert.deepEqual({ ...result }, { ...legacy, volume: 50 });
 });
+
+test('normalizeProxy acepta URL, host:puerto y host:puerto:usuario:clave', () => {
+    const { normalizeProxy } = require('./youtubeMusic')._internal;
+    assert.equal(normalizeProxy('http://u:p@h.com:80'), 'http://u:p@h.com:80');
+    assert.equal(normalizeProxy('h.com:8080'), 'http://h.com:8080');
+    assert.equal(normalizeProxy(' h.com:6060:user-a-b:cl@ve '), 'http://user-a-b:cl%40ve@h.com:6060');
+    assert.equal(normalizeProxy(''), null);
+    assert.equal(normalizeProxy('basura'), null);
+});

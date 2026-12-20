@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import Overlay, { TopTapTapOverlay, TopGifterOverlay, ExtensibleOverlay, GoalOverlay, ChatOverlay, SpotifyQueueOverlay, AlertOverlay, GiftTickerOverlay, VersusOverlay, EliminationListOverlay, EliminationSquareOverlay } from '../Overlay';
+import Overlay, { TopTapTapOverlay, TopGifterOverlay, ExtensibleOverlay, GoalOverlay, ChatOverlay, MusicQueueOverlay, AlertOverlay, GiftTickerOverlay, VersusOverlay, EliminationListOverlay, EliminationSquareOverlay } from '../Overlay';
 import DiceOverlay from '../DiceOverlay';
 import { accentStyleVars } from '../ThemeContext';
 import { getOverlayScreen } from '../auth';
+import { overlayAudioAllowed } from '../overlayAudio';
+import MusicPlayer from '../MusicPlayer';
 import { chatFrameSize } from '../chatOverlayModel';
 
 // Lo que se ve cuando la página se abre como fuente de navegador de OBS (?overlay=true&screen=...): la pantalla
@@ -31,7 +33,7 @@ function ChatOverlayFrame({ socket, viewerCount, overlayTheme, customize }) {
 
 export default function OverlayModeView({
   socket, state, zubState, elimState, rouletteState, activeApp, prize, overlayTheme, overlayCustomization,
-  diceState, tapTapState, gifterState, spotifyQueueState, extensibleState, versusState, goalState, viewerCount,
+  diceState, tapTapState, gifterState, musicQueueState, extensibleState, versusState, goalState, viewerCount,
 }) {
   // TODOS los overlays se componen sobre la escena real de OBS — acá NO debe
   // quedar ningún fondo sólido detrás del recuadro/fila además del que elija
@@ -106,7 +108,10 @@ export default function OverlayModeView({
   if (screen === 'musicqueue') {
     return (
       <div className="themed-app h-screen flex" data-theme-style={overlayTheme.style} data-accent={overlayTheme.accent} style={accentStyleVars(overlayTheme)}>
-        <SpotifyQueueOverlay state={spotifyQueueState} customize={overlayCustomization.musicqueue} />
+        <MusicQueueOverlay state={musicQueueState} customize={overlayCustomization.musicqueue} />
+        {/* Con &audio=1 este overlay también reproduce la música (OBS en
+            otra computadora, ver overlayAudio.js); sin eso es solo visual. */}
+        {overlayAudioAllowed() && <MusicPlayer socket={socket} state={musicQueueState} enabled />}
       </div>
     );
   }

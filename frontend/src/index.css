@@ -235,7 +235,7 @@ input[type=range]::-moz-range-thumb {
 .tkc-chat-head-inline > :last-child { display: inline; vertical-align: baseline; margin-right: 0; }
 
 /* Todos los overlays (juegos, Colores, Top Tap-Tap, Top Gifter, Extensible,
-   Alertas, Objetivo, Chat, Cola de Spotify) se componen sobre la escena real
+   Alertas, Objetivo, Chat, Cola de música) se componen sobre la escena real
    de OBS -- ahí SOLO debe verse el recuadro/fila de cada uno, con todo lo
    demás transparente, sin importar si ese recuadro llena casi todo el
    recorte (juegos/Colores) o es angosto y flota sobre la cámara (el resto).
@@ -1881,7 +1881,7 @@ dialog.tkc-dialog::backdrop {
 }
 [data-ovl-bg="transparent"] { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
 /* Texto con un color propio que va DIRECTO sobre la escena de OBS (el título
-   y los avisos de los rankings, la cola de Spotify y el chat, que pintan su
+   y los avisos de los rankings, la cola de música y el chat, que pintan su
    fondo por fila: ver .tkc-over-scene en esos overlays). Un color claro como
    el cian de Neón se perdía sobre una escena clara. En vez de ponerle una caja,
    lo que hace un letrero de neón: un contorno fino del tono contrario (oscuro

@@ -32,7 +32,7 @@ module.exports = {
     // usuario deseado), y sin actividad de sockets hace `idleMs`. Todo lo
     // que importa se guarda en la DB y se vuelve a cargar al reconectarse
     // (ver loadPersistedSettings); solo se pierde estado efímero como los
-    // rankings de Top Gifter/Tap-Tap y la cola de Spotify, que igual se
+    // rankings de Top Gifter/Tap-Tap y la cola de música, que igual se
     // reinician al empezar un directo nuevo.
     isEvictable(hasSockets, idleMs) {
         if (hasSockets) return false;
@@ -50,7 +50,7 @@ module.exports = {
         this.openGiftCombos.forEach(({ timer }) => clearTimeout(timer));
         this.openGiftCombos.clear();
         this.clearStickerHolds();
-        this.stopSpotifyQueuePolling();
+        this.stopMusic();
         this.stopRuntimePersistence();
         this.persistRuntimeState(true); // deja guardado que ya no hay nada activo
         if (this.goalPersistTimer) this.persistGoalProgress(); // guarda lo último pendiente antes de soltar el tenant
@@ -170,7 +170,7 @@ module.exports = {
     // nueva conexión con TikTok"): los rankings continuos (Top Gifter, Top
     // Tap-Tap — antes solo se reiniciaban a mano, ver
     // reset_gifter_leaderboard/reset_taptap_leaderboard) y la cola de
-    // pedidos de Spotify por chat no deben arrastrar datos de un directo
+    // pedidos de música por chat no deben arrastrar datos de un directo
     // anterior. Se llama SOLO en una conexión genuinamente nueva (ver el
     // chequeo de wasEverConnected en ensureTikTokConnection) — nunca en una
     // reconexión automática tras un corte transitorio sobre el MISMO
@@ -185,10 +185,8 @@ module.exports = {
     // estado limpio al presionar "Iniciar" — llamar a stopAllActiveGames()
     // acá de nuevo pisaría una partida que el streamer arranca justo
     // AHORA, ya que en varios flujos arrancar una partida es lo que
-    // dispara esta misma conexión. Tampoco toca `nowPlaying` de
-    // Spotify (la canción sonando de verdad no depende de la sesión de
-    // TikTok) ni ninguna configuración/preferencia (temas, presets de voz,
-    // etc.).
+    // dispara esta misma conexión. Tampoco toca ninguna
+    // configuración/preferencia (temas, presets de voz, etc.).
     resetContinuousStateForNewSession() {
         this.gifterState.leaderboard = {};
         this.broadcast.emit('gifter_state_update', this.getGifterPublicState());
@@ -201,8 +199,8 @@ module.exports = {
         this.broadcast.emit('taptap_state_update', this.getTapTapPublicState());
         this.broadcast.emit('taptap_diagnostics_update', this.getTapTapDiagnostics());
 
-        this.spotifyQueueState.queue = [];
-        this.broadcast.emit('spotify_queue_update', this.getSpotifyQueuePublicState());
+        // Directo nuevo, cola nueva: también se corta lo que sonaba.
+        this.clearMusic();
 
         // El overlay de chat también empieza vacío y sin mensaje anclado.
         if (typeof this.resetChatOverlay === 'function') this.resetChatOverlay();
@@ -422,11 +420,6 @@ module.exports = {
             if (this.watchdogInterval) clearInterval(this.watchdogInterval);
             this.watchdogInterval = setInterval(() => this.checkTikTokWatchdog(username), WATCHDOG_CHECK_INTERVAL_MS);
             this.broadcast.emit('live_connected', username);
-            // Las lecturas de Spotify solo corren en vivo (ver
-            // runScheduledSpotifyPoll): al entrar al LIVE se retoman. Al
-            // salir no hace falta apagarlas aquí: la siguiente ve que ya no
-            // hay LIVE y no programa otra.
-            if (typeof this.maybeStartSpotifyPolling === 'function') this.maybeStartSpotifyPolling().catch(() => {});
         }).catch(err => {
             const offline = this.isUserOfflineError(err);
             this.reconnectAttempts += 1;

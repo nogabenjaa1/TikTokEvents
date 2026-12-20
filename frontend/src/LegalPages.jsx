@@ -75,7 +75,7 @@ export function LegalNotice({ onNavigate }) {
     <Page eyebrow="Información legal" title="Aviso legal" info={info} onNavigate={onNavigate}>
       <Section title="Quién ofrece el servicio"><Responsible info={info} /></Section>
       <Section title="Qué es BenjaApis">
-        <p>BenjaApis es un panel en línea para creadores que transmiten en TikTok LIVE: juegos con regalos, alertas, lectura del chat en voz alta, cola de canciones de Spotify, overlays para OBS y herramientas como ColorDice y el Downloader. Algunas funciones son gratuitas y otras requieren una licencia (prueba gratis o plan de pago).</p>
+        <p>BenjaApis es un panel en línea para creadores que transmiten en TikTok LIVE: juegos con regalos, alertas, lectura del chat en voz alta, música pedida por el chat, overlays para OBS y herramientas como ColorDice y el Downloader. Algunas funciones son gratuitas y otras requieren una licencia (prueba gratis o plan de pago).</p>
         <p>BenjaApis no está afiliado, patrocinado ni respaldado por TikTok, ByteDance, Spotify, Google, YouTube ni OBS. Sus nombres y marcas pertenecen a sus dueños y aquí solo se usan para describir con qué funciona el servicio.</p>
       </Section>
       <Section title="Condiciones de uso">
@@ -86,7 +86,7 @@ export function LegalNotice({ onNavigate }) {
         <p>Los pagos se procesan con Stripe; BenjaApis no ve ni guarda los datos de tu tarjeta. Al ser un servicio digital que se entrega al momento, las ventas son finales salvo que la ley aplicable disponga otra cosa. Si tuviste un problema real con un cobro, escríbenos (<Contact info={info} />) antes de iniciar una disputa con tu banco.</p>
       </Section>
       <Section title="Disponibilidad y responsabilidad">
-        <p>Hacemos lo posible para que el servicio funcione siempre, pero depende de terceros (TikTok, Spotify, proveedores de pago y de alojamiento) que pueden cambiar o fallar sin aviso. El servicio se ofrece tal cual; no respondemos por pérdidas derivadas de interrupciones ajenas a nosotros.</p>
+        <p>Hacemos lo posible para que el servicio funcione siempre, pero depende de terceros (TikTok, YouTube, proveedores de pago y de alojamiento) que pueden cambiar o fallar sin aviso. El servicio se ofrece tal cual; no respondemos por pérdidas derivadas de interrupciones ajenas a nosotros.</p>
       </Section>
       <Section title="Propiedad intelectual">
         <p>El diseño, el código y la marca BenjaApis son de su titular. No se permite copiarlos ni redistribuirlos sin autorización.</p>
@@ -109,7 +109,7 @@ export function PrivacyNotice({ onNavigate }) {
           <li><strong className="text-white">De tu licencia:</strong> el alias o usuario que elegiste, el tipo de plan y su vencimiento, la fecha de tu último inicio de sesión y cuántas veces usas cada juego. Tu clave de licencia se guarda como una huella cifrada; la única excepción es la clave nueva que genera una compra, que se guarda hasta que la ves por primera vez y entonces se borra.</li>
           <li><strong className="text-white">De tu transmisión:</strong> el usuario de TikTok al que conectas el panel y, mientras estás en vivo, los eventos públicos de tu LIVE (regalos, seguidores, comentarios y nombres de quienes participan) para mostrar juegos, alertas y lectura del chat. Los eventos recientes se guardan solo en memoria; las listas que tú armas (por ejemplo, a quién lee o no el TTS) se guardan con tu licencia.</li>
           <li><strong className="text-white">De tus pagos:</strong> el identificador y estado del pago, el plan y el monto. Los datos de tu tarjeta, tu correo y tu nombre los escribes directamente en el formulario de Stripe, que los recibe sin pasar por nuestro servidor; con el pago queda registrada la fecha en que aceptaste la política de reembolsos. En la prueba gratis con tarjeta guardamos una huella de la tarjeta que entrega Stripe (no el número) para evitar pruebas repetidas.</li>
-          <li><strong className="text-white">De Spotify (si lo conectas):</strong> tu nombre en Spotify y los permisos de acceso, cifrados, para poder añadir canciones a tu cola.</li>
+          <li><strong className="text-white">De la música:</strong> las canciones que pide tu chat con !play y quién las pidió, solo mientras están en la cola. Para encontrarlas, nuestro servidor busca el texto del pedido en YouTube; YouTube no recibe datos tuyos ni de tu audiencia.</li>
           <li><strong className="text-white">Lo que subes:</strong> imágenes, audio o video de tus alertas y del objetivo.</li>
           <li><strong className="text-white">Datos técnicos:</strong> la dirección IP se usa al momento para limitar intentos abusivos y no se guarda. Si algo falla, guardamos un reporte del error (qué pasó, en qué página y con qué navegador) para corregirlo. Las visitas se cuentan de forma anónima, sin cookies y sin guardar la IP.</li>
         </ul>
@@ -120,11 +120,11 @@ export function PrivacyNotice({ onNavigate }) {
         <p><strong className="text-white">Finalidades secundarias:</strong> medir de forma anónima qué páginas se usan para mejorar el sitio, y mostrar anuncios a quien usa las funciones gratuitas sin licencia. Puedes oponerte a los anuncios personalizados en cualquier momento desde «Preferencias de anuncios».</p>
       </Section>
       <Section title="Con quién se comparten">
-        <p>No vendemos tus datos. Para dar el servicio los tratan, por cuenta nuestra, estos proveedores: Render (alojamiento del servidor), Supabase (base de datos y archivos), Stripe (pagos), Spotify (si lo conectas), Google AdSense y Adsterra (anuncios para visitantes sin licencia) y Google Fonts (tipografías). Algunos están fuera de México; se les exige proteger tus datos. También podemos entregarlos a una autoridad que lo requiera conforme a la ley.</p>
+        <p>No vendemos tus datos. Para dar el servicio los tratan, por cuenta nuestra, estos proveedores: Render (alojamiento del servidor), Supabase (base de datos y archivos), Stripe (pagos), Google AdSense y Adsterra (anuncios para visitantes sin licencia) y Google Fonts (tipografías). Algunos están fuera de México; se les exige proteger tus datos. También podemos entregarlos a una autoridad que lo requiera conforme a la ley.</p>
       </Section>
       <Section title="Tus derechos ARCO y cómo revocar tu consentimiento">
         <p>Puedes pedir acceso a tus datos, su rectificación, su cancelación u oponerte a su uso (derechos ARCO), así como revocar tu consentimiento, escribiendo a <Contact info={info} /> desde un medio que nos permita confirmar que la licencia es tuya. Indica qué pides y, si aplica, qué dato corregir. Te responderemos en un máximo de 20 días hábiles y, si procede, lo aplicaremos dentro de los 15 días hábiles siguientes.</p>
-        <p>Cancelar tus datos implica eliminar tu licencia y lo que cuelga de ella (alertas, archivos y conexión con Spotify). Los registros de pagos pueden conservarse el tiempo que exija la ley.</p>
+        <p>Cancelar tus datos implica eliminar tu licencia y lo que cuelga de ella (alertas, archivos y, si alguna vez conectaste Spotify, esa conexión). Los registros de pagos pueden conservarse el tiempo que exija la ley.</p>
       </Section>
       <Section title="Cookies y almacenamiento del navegador">
         <p>Consulta la página de <a href="/cookies" onClick={(e) => { e.preventDefault(); onNavigate?.('cookies'); }} className="theme-link theme-link-info !p-0 !text-sm">Cookies</a>.</p>

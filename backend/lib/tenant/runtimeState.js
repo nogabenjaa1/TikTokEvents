@@ -1,6 +1,6 @@
 // Estado en vivo que sobrevive a un reinicio del servidor (deploy, caída,
 // Render dormido): juegos activos, Extensible, rankings de Top Gifter/Tap-Tap
-// y la cola de Spotify. Antes todo esto vivía solo en memoria y un reinicio
+// y la cola de música. Antes todo esto vivía solo en memoria y un reinicio
 // lo borraba en silencio, dejando el panel inconsistente con lo que el
 // streamer tenía en pantalla.
 //
@@ -37,7 +37,11 @@ module.exports = {
         if (this.versusState.isActive) snap.versus = this.versusState;
         if (Object.keys(this.gifterState.leaderboard).length) snap.gifter = this.gifterState.leaderboard;
         if (Object.keys(this.tapTapState.leaderboard).length) snap.taptap = this.tapTapState.leaderboard;
-        if (this.spotifyQueueState.queue.length) snap.spotifyQueue = this.spotifyQueueState.queue;
+        // Lo que sonaba vuelve al principio de la cola: tras un reinicio no
+        // arranca solo (el panel tiene "Reanudar"), y arranca desde el inicio.
+        const pendingMusic = [this.musicState.nowPlaying, ...this.musicState.queue].filter(Boolean)
+            .map(({ startedAt, paused, pausedElapsedMs, streamToken, ...request }) => request);
+        if (pendingMusic.length) snap.musicQueue = pendingMusic;
         return Object.keys(snap).length ? snap : null;
     },
 
@@ -149,8 +153,9 @@ module.exports = {
             this.tapTapState.leaderboard = saved.taptap;
             restored += 1;
         }
-        if (Array.isArray(saved.spotifyQueue) && !this.spotifyQueueState.queue.length) {
-            this.spotifyQueueState.queue = saved.spotifyQueue;
+        if (Array.isArray(saved.musicQueue) && !this.musicState.queue.length && !this.musicState.nowPlaying) {
+            this.musicState.queue = saved.musicQueue.filter((r) => r && typeof r.videoId === 'string');
+            this.musicCounter = this.musicState.queue.reduce((max, r) => Math.max(max, Number(r.id) || 0), this.musicCounter);
             restored += 1;
         }
 

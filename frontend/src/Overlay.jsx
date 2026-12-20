@@ -9,7 +9,7 @@ import { ZubastinisOverlay } from './overlays/ZubastinisOverlay';
 export { TopTapTapOverlay, TopGifterOverlay, ExtensibleOverlay } from './overlays/LeaderboardOverlays';
 export { GoalOverlay } from './overlays/GoalOverlay';
 export { ChatOverlay } from './overlays/ChatOverlay';
-export { SpotifyQueueOverlay } from './overlays/SpotifyQueueOverlay';
+export { MusicQueueOverlay } from './overlays/MusicQueueOverlay';
 export { AlertVisual, AlertOverlay, AlertSoundListener } from './overlays/AlertOverlays';
 export { GiftTickerOverlay, GiftTickerVisual } from './overlays/GiftTickerOverlay';
 export { VersusOverlay } from './overlays/VersusOverlay';

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import Overlay, { TopTapTapOverlay, TopGifterOverlay, ExtensibleOverlay, GoalOverlay, ChatOverlay, SpotifyQueueOverlay, GiftTickerVisual, VersusOverlay, EliminationListOverlay, EliminationSquareOverlay } from './Overlay';
+import Overlay, { TopTapTapOverlay, TopGifterOverlay, ExtensibleOverlay, GoalOverlay, ChatOverlay, MusicQueueOverlay, GiftTickerVisual, VersusOverlay, EliminationListOverlay, EliminationSquareOverlay } from './Overlay';
 import DiceOverlay from './DiceOverlay';
 import { useTheme, accentStyleVars } from './ThemeContext';
 import { buildPreviewMock } from './overlayPreviewMocks';
@@ -57,7 +57,7 @@ function PreviewContent({ overlayId, entry, theme, liveState }) {
     case 'musicqueue':
       return (
         <div className="themed-app h-full flex" style={{ minHeight: 0, ...accentStyleVars(theme) }} data-theme-style={theme.style} data-accent={theme.accent} data-mode="light">
-          <SpotifyQueueOverlay state={mock.state} customize={entry} />
+          <MusicQueueOverlay state={mock.state} customize={entry} />
         </div>
       );
     case 'elim':

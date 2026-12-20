@@ -17,9 +17,6 @@
 // vive en `this` en vez de en variables de módulo.
 // ==========================================
 const {
-    SPOTIFY_QUEUE_DISPLAY_SIZE_DEFAULT,
-} = require('./lib/tenantHelpers');
-const {
     sanitizeOverlayCustomization,
 } = require('./lib/tenantSanitizers');
 
@@ -214,31 +211,9 @@ class Tenant {
         this.viewerCount = 0;
         this.loggedRoomUserSample = false;
 
-        // ── SPOTIFY (cola de canciones vía !play en el chat) ──
-        // `queue` guarda TODO lo pedido por chat que todavía no confirmamos
-        // como tocado (hasta SPOTIFY_QUEUE_INTERNAL_CAP) — cada entrada
-        // lleva `uri` (para cruzarla contra la cola real de Spotify, ver
-        // pollSpotifyQueue) y `playing` (si es la que suena ahora mismo).
-        // `nowPlaying` (pedido explícito: "el overlay nunca debe estar
-        // vacío") es la canción que suena AHORA en Spotify de verdad, la
-        // haya pedido alguien por chat o no (ej. el streamer la puso a
-        // mano) — se arma en cada poll a partir de `currently_playing`, ver
-        // pollSpotifyQueue. `queueCounter` arma ids únicos para el key de
-        // React del overlay, igual que rouletteSlotCounter. `pollInterval`
-        // es la próxima lectura programada de Spotify (un setTimeout): solo
-        // en vivo, y cada lectura decide cuándo hacer la siguiente (ver
-        // runScheduledSpotifyPoll / nextSpotifyPollDelay).
-        this.spotifyQueueState = { queue: [], nowPlaying: null };
-        this.spotifyQueueCounter = 0;
-        this.spotifyPollInterval = null;
-        // Quién puede usar !play/!skip — mismo criterio visual que TTS
-        // (allUsers anula todo lo demás; moderators y fanMembers+minFanLevel
-        // se combinan con OR). `enabled` es el apagado general del comando:
-        // en false, !play no hace nada ni para el streamer mismo.
-        // `maxQueueSize`: cuántas canciones se muestran en el overlay como
-        // mucho — pedido explícito de que sea configurable, para no dejar
-        // que la lista visible crezca sin límite en pantalla.
-        this.spotifySettings = { enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1, maxQueueSize: SPOTIFY_QUEUE_DISPLAY_SIZE_DEFAULT };
+        // ── MÚSICA (cola de canciones vía !play en el chat, con YouTube) ──
+        // Ver lib/tenant/music.js: cola, lo que suena y quién puede pedir.
+        this.initMusicState();
 
         // ── Overlay de chat (pestaña Chat, ver lib/tenant/chatOverlay.js) ──
         this.initChatOverlayState();
@@ -259,7 +234,7 @@ class Tenant {
         this.ttsSettings = { allUsers: false, moderators: true, superFans: true, fanMembers: true, minFanLevel: 1, usernameOverrides: [] };
 
         // Pedido explícito: que la personalización de tema/overlays y los
-        // ajustes de Spotify/TTS de arriba sobrevivan a un reinicio del
+        // ajustes de música/TTS de arriba sobrevivan a un reinicio del
         // server y a entrar desde otro dispositivo -- antes solo vivían acá
         // en memoria (se perdían en cada redeploy) y/o en el localStorage
         // de un único navegador. Se cargan una sola vez desde la DB (ver
@@ -418,7 +393,7 @@ class Tenant {
         // próximo regalo si llega a faltar por una fracción de segundo),
         // estos SÍ tienen que estar cargados de la DB ANTES de sincronizar
         // al cliente que se acaba de conectar -- pedido explícito: que
-        // tema, personalización de overlays, ajustes de Spotify y de TTS
+        // tema, personalización de overlays, ajustes de música y de TTS
         // vuelvan tal cual quedaron la última vez, aunque el streamer entre
         // desde otro navegador/computadora (o el server se haya reiniciado
         // de por medio, que borra todo lo que solo vivía en memoria). Sin
@@ -430,8 +405,8 @@ class Tenant {
         this.loadPersistedSettings().then(async () => {
             socket.emit('theme_updated', this.theme);
             socket.emit('overlay_customization_update', this.overlayCustomization);
-            socket.emit('spotify_settings_update', this.getSpotifySettingsPublicState());
-            socket.emit('spotify_queue_update', this.getSpotifyQueuePublicState());
+            socket.emit('music_settings_update', this.getMusicSettingsPublicState());
+            socket.emit('music_queue_update', this.getMusicPublicState());
             socket.emit('tts_settings_update', this.ttsSettings);
             socket.emit('chat_settings_update', this.chatSettings);
             // Solo al panel: el overlay de OBS no usa los ajustes guardados.
@@ -473,10 +448,6 @@ class Tenant {
         // instante, sin esperar a que loadPersistedSettings vuelva a resolver.
         this.getVersusPublicState().then((state) => socket.emit('versus_state_update', state));
         socket.emit('viewer_count_update', { viewerCount: this.viewerCount });
-        // Pedido explícito: el overlay de Playlist tiene que poder mostrar
-        // "now playing" apenas alguien lo abre, sin depender de que ya
-        // hubiera un !play pedido antes (ver maybeStartSpotifyPolling).
-        this.maybeStartSpotifyPolling().catch(() => {});
         socket.emit('active_app_changed', this.activeApp);
         // `desiredUsername` (no solo `username`/`connected`) para que el panel
         // pueda RECUPERAR la conexión que ya estaba viva después de un F5 —
@@ -513,7 +484,7 @@ class Tenant {
         this.registerVersusHandlers(socket);
         this.registerGoalHandlers(socket);
         this.registerLeaderboardHandlers(socket);
-        this.registerSpotifyHandlers(socket);
+        this.registerMusicHandlers(socket);
         this.registerSettingsHandlers(socket);
         this.registerAlertHandlers(socket);
         this.registerStickerHandlers(socket);
@@ -531,7 +502,7 @@ Object.assign(Tenant.prototype, require('./lib/tenant/alerts'));
 Object.assign(Tenant.prototype, require('./lib/tenant/stickers'));
 Object.assign(Tenant.prototype, require('./lib/tenant/feed'));
 Object.assign(Tenant.prototype, require('./lib/tenant/chatOverlay'));
-Object.assign(Tenant.prototype, require('./lib/tenant/spotify'));
+Object.assign(Tenant.prototype, require('./lib/tenant/music'));
 Object.assign(Tenant.prototype, require('./lib/tenant/king'));
 Object.assign(Tenant.prototype, require('./lib/tenant/zub'));
 Object.assign(Tenant.prototype, require('./lib/tenant/elim'));

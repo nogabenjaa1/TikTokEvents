@@ -9,6 +9,7 @@ import useAutoLabels from './useAutoLabels';
 import { loadSoundEnabled, saveSoundEnabled, loadMonitorSink, saveMonitorSink } from './alertMonitor';
 import useEventSounds from './useEventSounds';
 import AudioUnlockBanner from './AudioUnlockBanner';
+import MusicPlayer from './MusicPlayer';
 import { addSeenGift, mergeCatalog } from './giftCatalog';
 import { addFeedItem, FEED_MAX } from './feedLogic';
 import TtsChat from './TtsChat';
@@ -128,14 +129,15 @@ export default function App() {
   // Espectadores en vivo (para el overlay de chat, ?screen=chat) — un solo
   // número centralizado, mismo criterio que gifterState/tapTapState.
   const [viewerCount, setViewerCount] = useState(0);
-  // Cola de canciones pedidas por chat con !play (ver Spotify.jsx) — mismo
+  // Cola de canciones pedidas por chat con !play (ver Music.jsx) — mismo
   // patrón que tapTapState/gifterState: un solo estado centralizado que
-  // sirve tanto al panel como al overlay propio (?screen=musicqueue).
-  const [spotifyQueueState, setSpotifyQueueState] = useState({ queue: [], nowPlaying: null });
+  // sirve al panel, a su reproductor (MusicPlayer) y al overlay propio
+  // (?screen=musicqueue).
+  const [musicQueueState, setMusicQueueState] = useState({ queue: [], nowPlaying: null, volume: 50 });
   // Quién puede usar !play/!skip — vive en el backend (no en localStorage
-  // como TTS) porque acá el permiso lo tiene que aplicar el SERVIDOR antes
-  // de llamar a la API real de Spotify, no el navegador de cada espectador.
-  const [spotifySettingsState, setSpotifySettingsState] = useState({ enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1, maxQueueSize: 8 });
+  // como TTS) porque el permiso lo aplica el SERVIDOR, no el navegador de
+  // cada espectador.
+  const [musicSettingsState, setMusicSettingsState] = useState({ enabled: true, allUsers: false, moderators: true, fanMembers: false, minFanLevel: 1, maxQueueSize: 8, volume: 50 });
 
   // Arranca en la sección que indique la URL (pedido explícito de URLs
   // reales, ver SECTION_PATHS/sectionFromPath más arriba) -- sin sesión y
@@ -144,27 +146,11 @@ export default function App() {
   // siempre: así cualquiera que abre el sitio a secas cae directo donde se
   // muestran los anuncios. Se calcula UNA vez acá (no en un efecto) para
   // que no haya un parpadeo mostrando la sección por defecto antes de
-  // corregirse a la de la URL real. EXCEPCIÓN: si venimos de la vuelta del
-  // OAuth de Spotify (?spotify=connected|not_registered|not_registered_own|error), Spotify.jsx redirige aquí
-  // con un GET normal del navegador — no hay forma de "recordar" en qué
-  // pestaña estaba el streamer antes de irse a autorizar, así que en vez de
-  // respetar la URL arrancamos directo en TikTokEvents -> Spotify, que es
-  // donde ese aviso se muestra (ver el banner en Spotify.jsx).
-  const cameFromSpotifyOAuth = new URLSearchParams(window.location.search).has('spotify');
-  // El resultado en sí (connected|not_registered|error) hay que guardarlo
-  // ACÁ, en el primer render: el efecto de "estado -> URL" de más abajo
-  // reescribe la URL sin la query antes de que el panel de Spotify (carga
-  // perezosa, ver lazyPanel.jsx) llegue a montarse, así que leerla desde
-  // window.location dentro de Spotify.jsx ya no encontraba nada y ningún
-  // aviso de la vuelta del OAuth se mostraba jamás. Spotify.jsx lo consume
-  // una sola vez (onOAuthResultConsumed) para no repetirlo al volver a esa
-  // pestaña.
-  const [spotifyOAuthResult, setSpotifyOAuthResult] = useState(() => new URLSearchParams(window.location.search).get('spotify'));
-  const consumeSpotifyOAuthResult = useCallback(() => setSpotifyOAuthResult(null), []);
+  // corregirse a la de la URL real.
   const initialRoute = sectionFromPath(window.location.pathname);
-  const [sidebarMode, setSidebarMode] = useState(() => (cameFromSpotifyOAuth ? 'events' : initialRoute.section));
+  const [sidebarMode, setSidebarMode] = useState(() => initialRoute.section);
   // Pestaña activa dentro de la sección "TikTokEvents" (ver EVENT_TABS).
-  const [eventsTab, setEventsTab] = useState(() => (cameFromSpotifyOAuth ? 'spotify' : (initialRoute.tab || 'king')));
+  const [eventsTab, setEventsTab] = useState(() => initialRoute.tab || 'king');
 
   // Estado para el Overlay
   const [activeApp, setActiveApp] = useState('king');
@@ -521,8 +507,8 @@ export default function App() {
     socket.on('versus_state_update', setVersusState);
     socket.on('goal_state_update', setGoalState);
     socket.on('viewer_count_update', ({ viewerCount: count }) => setViewerCount(count || 0));
-    socket.on('spotify_queue_update', setSpotifyQueueState);
-    socket.on('spotify_settings_update', setSpotifySettingsState);
+    socket.on('music_queue_update', setMusicQueueState);
+    socket.on('music_settings_update', setMusicSettingsState);
 
     // Escuchar cambios de app activa (para el overlay)
     socket.on('active_app_changed', setActiveApp);
@@ -999,7 +985,7 @@ export default function App() {
       <OverlayModeView
         socket={socket} state={state} zubState={zubState} elimState={elimState} rouletteState={rouletteState} activeApp={activeApp} prize={prize}
         overlayTheme={overlayTheme} overlayCustomization={overlayCustomization} diceState={diceState}
-        tapTapState={tapTapState} gifterState={gifterState} spotifyQueueState={spotifyQueueState}
+        tapTapState={tapTapState} gifterState={gifterState} musicQueueState={musicQueueState}
         extensibleState={extensibleState} versusState={versusState} goalState={goalState} viewerCount={viewerCount}
       />
     );
@@ -1092,7 +1078,7 @@ export default function App() {
       )}
       {serverRestarted && (
         <div role="alert" className="w-full bg-amber-500/10 border-b border-amber-500/40 text-amber-700 text-[11px] font-bold text-center py-1.5 px-3 tracking-wide flex-shrink-0 flex items-center justify-center gap-3">
-          <span>El servidor se reinició. Tus partidas, rankings y cola de Spotify se restauraron (los juegos quedan en PAUSA: revísalos y reanúdalos). Tu conexión con TikTok se restablece sola; lo ocurrido en los últimos segundos antes del reinicio puede faltar.</span>
+          <span>El servidor se reinició. Tus partidas, rankings y cola de música se restauraron (los juegos quedan en PAUSA: revísalos y reanúdalos). Tu conexión con TikTok se restablece sola; lo ocurrido en los últimos segundos antes del reinicio puede faltar.</span>
           <button type="button" onClick={() => setServerRestarted(false)} aria-label="Cerrar aviso" className="flex-shrink-0 leading-none">✕</button>
         </div>
       )}
@@ -1137,7 +1123,7 @@ export default function App() {
         )}
         {sidebarMode === 'overlay' && (
           <OverlayLink
-            socket={socket} tapTapState={tapTapState} tapTapDiagnostics={tapTapDiagnostics} gifterState={gifterState} spotifyQueueState={spotifyQueueState}
+            socket={socket} tapTapState={tapTapState} tapTapDiagnostics={tapTapDiagnostics} gifterState={gifterState} musicQueueState={musicQueueState}
             extensibleState={extensibleState} versusState={versusState} diceState={diceState}
             goalState={goalState} viewerCount={viewerCount}
             overlayCustomization={panelOverlayDraft} onCustomizeChange={updateOverlayCustomization} onApplyToAll={applyOverlayCustomizationToAll}
@@ -1197,8 +1183,7 @@ export default function App() {
             socket={socket} username={username} giftsList={allGifts} prize={prize} activeApp={activeApp}
             overlayTheme={overlayTheme} overlayCustomization={overlayCustomization}
             state={state} zubState={zubState} elimState={elimState} rouletteState={rouletteState} extensibleState={extensibleState} versusState={versusState} goalState={goalState}
-            spotifyQueueState={spotifyQueueState} spotifySettingsState={spotifySettingsState}
-            spotifyOAuthResult={spotifyOAuthResult} onOAuthResultConsumed={consumeSpotifyOAuthResult}
+            musicQueueState={musicQueueState} musicSettingsState={musicSettingsState}
             panelOverlayDraft={panelOverlayDraft} onCustomizeChange={updateOverlayCustomization} onApplyToAll={applyOverlayCustomizationToAll}
             soundEnabled={soundEnabled} onSoundEnabledChange={setSoundEnabled} alertsOverlayConnected={alertsOverlayConnected}
             monitorSink={monitorSink} onMonitorSinkChange={setMonitorSink} viewerCount={viewerCount}
@@ -1207,6 +1192,9 @@ export default function App() {
         {/* Permanece montado siempre (no solo dentro de "events") para que la
             lectura activa no se interrumpa si el streamer se va a otra
             sección mientras TTS sigue leyendo el chat en voz alta. */}
+        {/* La música de !play suena en el panel, como el resto del sonido
+            (ver MusicPlayer.jsx): montado siempre, en cualquier sección. */}
+        <MusicPlayer socket={socket} state={musicQueueState} enabled={soundEnabled && !!session} sinkId={monitorSink.id} />
         <TtsChat ref={ttsRef} socket={socket} connectionStatus={connectionStatus} visible={sidebarMode === 'events' && eventsTab === 'tts' && !needsAccess('tts')} onEnabledChange={setTtsEnabled} onEngineStatusChange={setTtsEngine} />
 
         {/* Pedido explicito: el streamer no escuchaba sus propias alertas de

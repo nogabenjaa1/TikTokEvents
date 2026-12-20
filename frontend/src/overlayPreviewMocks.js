@@ -131,9 +131,9 @@ export function buildPreviewMock(overlayId) {
     case 'musicqueue':
       return {
         state: {
+          nowPlaying: { id: 1, title: 'Canción de prueba', artist: 'Artista Test', albumArt: '', requestedBy: 'Test1', paused: false },
           queue: [
-            { id: '1', title: 'Canción de prueba', artist: 'Artista Test', albumArt: '', requestedBy: 'Test1', playing: true },
-            { id: '2', title: 'Otra canción más', artist: 'Artista Dos', albumArt: '', requestedBy: 'Test2', playing: false },
+            { id: 2, title: 'Otra canción más', artist: 'Artista Dos', albumArt: '', requestedBy: 'Test2' },
           ],
         },
       };

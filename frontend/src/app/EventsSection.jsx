@@ -13,7 +13,7 @@ const Elimination = lazyPanel(() => import('../Elimination'));
 const Roulette = lazyPanel(() => import('../Roulette'));
 const Versus = lazyPanel(() => import('../Versus'));
 const Extensible = lazyPanel(() => import('../Extensible'));
-const Spotify = lazyPanel(() => import('../Spotify'));
+const Music = lazyPanel(() => import('../Music'));
 const Goal = lazyPanel(() => import('../Goal'));
 const AlertsAdmin = lazyPanel(() => import('../AlertsAdmin'));
 const ChatPanel = lazyPanel(() => import('../ChatPanel'));
@@ -25,7 +25,7 @@ export default function EventsSection({
   eventsTab, onSelectTab, eventStatuses = {}, socketConnected, connectionStatus, ttsEnabled, ttsEngine, needsAccess, onLoggedIn, onGoMembership,
   socket, username, giftsList, prize, activeApp, overlayTheme, overlayCustomization,
   state, zubState, elimState, rouletteState, extensibleState, versusState, goalState,
-  spotifyQueueState, spotifySettingsState, spotifyOAuthResult, onOAuthResultConsumed,
+  musicQueueState, musicSettingsState,
   panelOverlayDraft, onCustomizeChange, onApplyToAll,
   soundEnabled, onSoundEnabledChange, alertsOverlayConnected, monitorSink, onMonitorSinkChange, viewerCount,
 }) {
@@ -149,13 +149,9 @@ export default function EventsSection({
       )}
       {eventsTab === 'spotify' && (
         needsAccess('spotify') ? (
-          <Login embedded onLoggedIn={onLoggedIn} onWantsMembership={onGoMembership} notice="Necesitas una licencia o una prueba gratis para usar Spotify." />
+          <Login embedded onLoggedIn={onLoggedIn} onWantsMembership={onGoMembership} notice="Necesitas una licencia o una prueba gratis para usar la música." />
         ) : (
-          <Spotify
-            socket={socket} queueState={spotifyQueueState} settingsState={spotifySettingsState}
-            oauthResult={spotifyOAuthResult} onOAuthResultConsumed={onOAuthResultConsumed}
-            onWantsMembership={onGoMembership}
-          />
+          <Music socket={socket} queueState={musicQueueState} settingsState={musicSettingsState} soundEnabled={soundEnabled} />
         )
       )}
       {/* Pedido explicito: el panel de configuración de Alertas se

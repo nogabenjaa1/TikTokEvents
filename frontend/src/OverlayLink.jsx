@@ -304,7 +304,7 @@ const OBS_HELP = {
     title: 'En OBS Studio / TikTok LIVE Studio',
     steps: [
       'Modo Extensible: 960×260 (es horizontal).',
-      'Cola de Spotify: 380×700 (igual que los demás overlays verticales) — necesita tu cuenta de Spotify conectada desde la pestaña Spotify en TikTokEvents.',
+      'Cola de música: 380×700 (igual que los demás overlays verticales). Es solo visual: la música suena en tu panel. Si OBS está en otra computadora, agrega &audio=1 al final de su URL para que ese overlay reproduzca la música, y apaga el sonido del panel.',
     ],
   },
   goalchat: {
@@ -319,7 +319,7 @@ const OBS_HELP = {
 // Pantalla de ayuda para obtener las URLs de overlay (?overlay=true&key=...)
 // y pegarlas como fuente de navegador en OBS/TikTok LIVE Studio. La key ya
 // viene incluida (ver auth.buildOverlayUrl) — nunca se pide de nuevo acá.
-export default function OverlayLink({ socket, tapTapState, tapTapDiagnostics, gifterState, spotifyQueueState, extensibleState, versusState, diceState, goalState, viewerCount, overlayCustomization, onCustomizeChange, onApplyToAll }) {
+export default function OverlayLink({ socket, tapTapState, tapTapDiagnostics, gifterState, musicQueueState, extensibleState, versusState, diceState, goalState, viewerCount, overlayCustomization, onCustomizeChange, onApplyToAll }) {
   const [tab, setTab] = useState('events');
   // Id del overlay que tiene abierto el modal de "Personalizar" ahora mismo
   // (uno de OVERLAY_CUSTOMIZE_IDS), o null si está cerrado.
@@ -350,7 +350,7 @@ export default function OverlayLink({ socket, tapTapState, tapTapDiagnostics, gi
 
   const tapTapCount = (tapTapState?.leaderboard || []).length;
   const gifterCount = (gifterState?.leaderboard || []).length;
-  const musicQueueCount = (spotifyQueueState?.queue || []).length;
+  const musicQueueCount = (musicQueueState?.queue || []).length;
 
   const help = OBS_HELP[tab];
 
@@ -541,13 +541,13 @@ export default function OverlayLink({ socket, tapTapState, tapTapDiagnostics, gi
               preview={previewFor('extensible')}
             />
             <OverlayUrlCard
-              title="Cola de Spotify (canciones pedidas con !play)"
-              description={`Widget angosto aparte con las próximas canciones pedidas por chat${musicQueueCount ? ` — ${musicQueueCount} en la cola ahora` : ''}. Conecta tu cuenta de Spotify desde la pestaña Spotify en TikTokEvents para que funcione.`}
+              title="Cola de música (canciones pedidas con !play)"
+              description={`Widget angosto aparte con las próximas canciones pedidas por chat${musicQueueCount ? ` — ${musicQueueCount} en la cola ahora` : ''}. Las canciones salen de YouTube y suenan en tu panel; configúralo en la pestaña Música.`}
               dimensions="380×700 · vertical"
               url={musicQueueUrl}
-              onReset={() => socket?.emit('clear_spotify_queue')}
+              onReset={() => socket?.emit('clear_music_queue')}
               resetLabel="Vaciar cola de canciones"
-              resetConfirm="¿Vaciar la cola de Spotify pedida por chat? Esto no afecta la reproducción real en Spotify, solo lo que se muestra acá."
+              resetConfirm="¿Vaciar la cola de canciones? También se detiene la canción que está sonando."
               onCustomize={() => setCustomizingId('musicqueue')}
               preview={previewFor('musicqueue')}
             />

@@ -42,7 +42,7 @@ function getOverlayKeyFromUrl() {
 // overlay horizontal de Color Says, ver DiceOverlay.jsx), 'taptap' (ranking
 // de likes), 'gifter' (ranking de regalos), 'elim' (overlay cuadrado de
 // Eliminación), 'elimlist' (lista de participantes de Eliminación), 'musicqueue' (cola de canciones
-// pedidas con !play, ver SpotifyQueueOverlay) o 'extensible' (contador
+// pedidas con !play, ver MusicQueueOverlay) o 'extensible' (contador
 // horizontal que crece con follows/regalos, ver ExtensibleOverlay en
 // Overlay.jsx) — se agrega como ?screen=... a la URL normal de overlay,
 // nunca reemplaza a `key`.

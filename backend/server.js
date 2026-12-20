@@ -62,6 +62,7 @@ const crypto = require('crypto');
 const { WebcastPushConnection: WebcastPushConnectionV1 } = require('tiktok-live-connector-v1');
 const path = require('path');
 const fs = require('fs');
+const { Readable } = require('stream');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const compression = require('compression');
@@ -76,7 +77,7 @@ const tokenCrypto = require('./tokenCrypto');
 const { createStripeBilling, TRIAL_DAYS: BILLING_TRIAL_DAYS } = require('./lib/stripeBilling');
 const pricing = require('./pricing');
 const credits = require('./lib/credits');
-const spotify = require('./spotify');
+const youtubeMusic = require('./youtubeMusic');
 const storage = require('./storage');
 const Tenant = require('./tenant');
 const downloader = require('./downloader');
@@ -124,9 +125,8 @@ const CORS_ORIGINS = (process.env.CORS_ORIGIN || 'http://localhost:5173')
     .filter(Boolean);
 const CORS_ORIGIN = CORS_ORIGINS.length === 1 ? CORS_ORIGINS[0] : CORS_ORIGINS;
 
-// URL propia del frontend -- la usan los redirects de Spotify
-// para volver al dominio correcto (Vercel en producción) despues de
-// conectar/desconectar una cuenta.
+// URL propia del frontend -- la usan las URLs de vuelta de los pagos para
+// volver al dominio correcto (Vercel en producción).
 const FRONTEND_URL = (process.env.FRONTEND_URL || CORS_ORIGINS[0] || 'http://localhost:5173').replace(/\/$/, '');
 
 // Se crea perezosamente: no revienta el arranque del server si todavia no
@@ -352,10 +352,10 @@ function getOrCreateTenant(licenseId, licenseType) {
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false });
 const adminLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false });
 const generalLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false });
-// Guardar la app de Spotify propia dispara una llamada a Spotify para
-// verificar las credenciales (ver /api/spotify/app): presupuesto aparte y
-// bajo, para que no sirva de trampolín contra su API.
-const spotifyAppLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false });
+// Audio de la música (ver /api/music/stream): el <audio> pide por partes
+// (Range) y vuelve a pedir al adelantar, así que necesita bastante margen;
+// cada petición igual exige un pase firmado válido.
+const musicStreamLimiter = rateLimit({ windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false });
 const paymentLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
 // Mas generoso: lo usa /api/payments/stripe/confirm, que el formulario
 // llama justo después de cada pago.
@@ -538,24 +538,6 @@ app.get('/api/auth/verify', auth.requireAuth, generalLimiter, async (req, res) =
 // ==========================================
 app.get('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, async (req, res) => {
     const rows = await db.listAll();
-    // Quiénes tienen hoy cupo en la app de Spotify de la plataforma: el admin
-    // necesita saber a quién cargar en User Management del dashboard.
-    const slotHolders = await db.getSharedSpotifySlotHolders(spotify.SHARED_SLOTS_TOTAL);
-    // A qué cuenta de Spotify está vinculada cada licencia (solo el nombre, sin
-    // tokens) y quién más usa esa MISMA cuenta con la app de la plataforma: el
-    // tope de Spotify cuenta cuentas distintas, así que dos licencias con la
-    // misma cuenta valen un solo lugar (ver SHARED_SLOTS_TOTAL en spotify.js).
-    const links = await db.listSpotifyAccountLinks();
-    const usernameById = new Map(rows.map(row => [row.id, row.username]));
-    const spotifyAccountOf = (row) => {
-        const link = links.find(l => l.license_id === row.id);
-        if (!link) return null;
-        const sharedWith = (link.own_app || !link.spotify_user_id) ? [] : links
-            .filter(other => other.license_id !== row.id && !other.own_app && other.spotify_user_id === link.spotify_user_id)
-            .map(other => usernameById.get(other.license_id))
-            .filter(Boolean);
-        return { displayName: link.display_name, connectedAt: link.connected_at, ownApp: !!link.own_app, sharedWith };
-    };
     const licenses = rows.map(row => ({
         id: row.id,
         keyPrefix: row.key_prefix,
@@ -576,16 +558,13 @@ app.get('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, asyn
         trialConnectedUsername: row.trial_connected_username,
         diceTier: row.dice_tier,
         diceWinBonusUnlocked: !!row.dice_win_bonus_unlocked,
-        spotifyAddon: !!row.spotify_addon,
         lifetimeAt: row.lifetime_at,
-        spotifySharedSlot: slotHolders.includes(row.id),
-        spotifyAccount: spotifyAccountOf(row),
     }));
     res.json({ success: true, licenses });
 });
 
 app.post('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, async (req, res) => {
-    const { username, licenseType, diceTier, spotifyAddon } = req.body || {};
+    const { username, licenseType, diceTier } = req.body || {};
 
     if (!username || typeof username !== 'string' || !username.trim()) {
         return res.status(400).json({ success: false, error: 'Falta el usuario' });
@@ -595,9 +574,6 @@ app.post('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, asy
     }
     if (diceTier !== undefined && !VALID_DICE_TIERS.includes(diceTier)) {
         return res.status(400).json({ success: false, error: 'Nivel de Color Says inválido' });
-    }
-    if (spotifyAddon !== undefined && typeof spotifyAddon !== 'boolean') {
-        return res.status(400).json({ success: false, error: 'Complemento de Spotify inválido' });
     }
 
     // Mismo formato legible que las claves de prueba y de compra
@@ -613,12 +589,9 @@ app.post('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, asy
         createdAt: Date.now(),
         expiresAt: auth.computeExpiresAt(licenseType),
         diceTier: diceTier || 'regular',
-        // Complemento de Spotify de regalo (o cobrado por fuera): la licencia
-        // nace con acceso aunque sea Mensual, sin pasar por el checkout.
-        spotifyAddon: spotifyAddon === true,
     });
 
-    audit(req, 'license.create', { id: row.id, label: row.username }, { licenseType, diceTier: diceTier || 'regular', spotifyAddon: spotifyAddon === true });
+    audit(req, 'license.create', { id: row.id, label: row.username }, { licenseType, diceTier: diceTier || 'regular' });
 
     // La key en claro se devuelve UNA sola vez: a partir de acá solo vive hasheada.
     res.json({
@@ -626,7 +599,7 @@ app.post('/api/licenses', auth.requireAuth, auth.requireAdmin, adminLimiter, asy
         key,
         license: {
             id: row.id, username: row.username, licenseType: row.license_type,
-            createdAt: row.created_at, expiresAt: row.expires_at, spotifyAddon: !!row.spotify_addon,
+            createdAt: row.created_at, expiresAt: row.expires_at,
         },
     });
 });
@@ -746,19 +719,6 @@ app.post('/api/licenses/:id/win-bonus', auth.requireAuth, auth.requireAdmin, adm
     res.json({ success: true });
 });
 
-// Complemento de Spotify a mano (ver spotify.js, "Quién puede usarlo"): para
-// un pago hecho por fuera de la plataforma o para quitarlo tras un reembolso
-// — las compras normales lo encienden solas (ver computeLicenseUpdateForPurchase).
-app.post('/api/licenses/:id/spotify-addon', auth.requireAuth, auth.requireAdmin, adminLimiter, async (req, res) => {
-    const row = await db.findById(req.params.id);
-    if (!row) return res.status(404).json({ success: false, error: 'Licencia no encontrada' });
-    const { enabled } = req.body || {};
-    await db.setSpotifyAddon(row.id, !!enabled);
-    audit(req, 'license.spotify_addon', { id: row.id, label: row.username }, { enabled: !!enabled });
-    pushLicenseState(row.id);
-    res.json({ success: true });
-});
-
 // Resumen del negocio para el panel de Licencias: licencias por estado y plan,
 // por vencer, conversión de pruebas e ingresos (ver lib/adminStats.js).
 app.get('/api/admin/stats', auth.requireAuth, auth.requireAdmin, adminLimiter, async (req, res) => {
@@ -776,20 +736,20 @@ app.get('/api/admin/stats', auth.requireAuth, auth.requireAdmin, adminLimiter, a
 // panel de Licencias): cualquier campo que no venga se deja como está.
 //   licenseType  -> renueva: nuevo plan y vencimiento calculado desde ahora
 //   diceTier     -> nivel de Color Says
-//   multiDevice / spotifyAddon / winBonus -> interruptores
+//   multiDevice / winBonus -> interruptores
 // La licencia admin solo admite los interruptores: su plan y su nivel no se
-// tocan desde aquí. El complemento de Spotify se puede dar a CUALQUIER licencia.
+// tocan desde aquí.
 app.post('/api/licenses/:id/edit', auth.requireAuth, auth.requireAdmin, adminLimiter, async (req, res) => {
     const row = await db.findById(req.params.id);
     if (!row) return res.status(404).json({ success: false, error: 'Licencia no encontrada' });
-    const { licenseType, diceTier, multiDevice, spotifyAddon, winBonus } = req.body || {};
+    const { licenseType, diceTier, multiDevice, winBonus } = req.body || {};
     if (licenseType !== undefined && !VALID_LICENSE_TYPES.includes(licenseType)) {
         return res.status(400).json({ success: false, error: 'Tipo de licencia inválido' });
     }
     if (diceTier !== undefined && !VALID_DICE_TIERS.includes(diceTier)) {
         return res.status(400).json({ success: false, error: 'Nivel de Color Says inválido' });
     }
-    for (const [name, value] of Object.entries({ multiDevice, spotifyAddon, winBonus })) {
+    for (const [name, value] of Object.entries({ multiDevice, winBonus })) {
         if (value !== undefined && typeof value !== 'boolean') {
             return res.status(400).json({ success: false, error: `Valor inválido: ${name}` });
         }
@@ -803,14 +763,12 @@ app.post('/api/licenses/:id/edit', auth.requireAuth, auth.requireAdmin, adminLim
         await db.setDiceTier(row.id, diceTier);
     }
     if (multiDevice !== undefined && multiDevice !== !!row.multi_device) await db.setMultiDevice(row.id, multiDevice);
-    if (spotifyAddon !== undefined && spotifyAddon !== !!row.spotify_addon) await db.setSpotifyAddon(row.id, spotifyAddon);
     if (winBonus !== undefined && winBonus !== !!row.dice_win_bonus_unlocked) await db.setWinBonusUnlocked(row.id, winBonus);
     console.log(`[Licencias] ${req.license.username} editó la licencia ${row.id} (@${row.username}).`);
     const changes = {};
     if (licenseType !== undefined) changes.licenseType = licenseType;
     if (diceTier !== undefined && diceTier !== row.dice_tier) changes.diceTier = diceTier;
     if (multiDevice !== undefined && multiDevice !== !!row.multi_device) changes.multiDevice = multiDevice;
-    if (spotifyAddon !== undefined && spotifyAddon !== !!row.spotify_addon) changes.spotifyAddon = spotifyAddon;
     if (winBonus !== undefined && winBonus !== !!row.dice_win_bonus_unlocked) changes.winBonus = winBonus;
     audit(req, 'license.edit', { id: row.id, label: row.username }, changes);
     pushLicenseState(row.id);
@@ -891,12 +849,9 @@ app.post('/api/licenses/bulk-delete', auth.requireAuth, auth.requireAdmin, admin
 // ==========================================
 app.post('/api/admin/pricing', auth.requireAuth, auth.requireAdmin, adminLimiter, async (req, res) => {
     const { planType, amountCents } = req.body || {};
-    // `spotify_addon` no es un plan (ver pricing.js): se acepta aparte para
-    // que su precio se edite desde el mismo panel que los otros tres.
-    const isSpotifyAddon = planType === pricing.SPOTIFY_ADDON_KEY;
     // El tipo de cambio (centavos de MXN por dólar) se edita en la misma lista.
     const isUsdRate = planType === pricing.USD_RATE_KEY;
-    if (!isSpotifyAddon && !isUsdRate && !pricing.isValidPlan(planType)) {
+    if (!isUsdRate && !pricing.isValidPlan(planType)) {
         return res.status(400).json({ success: false, error: 'Plan inválido' });
     }
     // El tipo de cambio tiene sus propios límites (ver setMxnCentsPerUsd).
@@ -906,9 +861,7 @@ app.post('/api/admin/pricing', auth.requireAuth, auth.requireAdmin, adminLimiter
     try {
         const { oldAmountCents } = isUsdRate
             ? await pricing.setMxnCentsPerUsd(amountCents, req.license.username)
-            : isSpotifyAddon
-                ? await pricing.setSpotifyAddonPriceCents(amountCents, req.license.username)
-                : await pricing.setPlanPriceCents(planType, amountCents, req.license.username);
+            : await pricing.setPlanPriceCents(planType, amountCents, req.license.username);
         audit(req, 'pricing.set', { label: planType }, { oldAmountCents, newAmountCents: amountCents });
         res.json({ success: true, planType, oldAmountCents, newAmountCents: amountCents });
     } catch (err) {
@@ -932,185 +885,48 @@ app.get('/api/admin/pricing/history', auth.requireAuth, auth.requireAdmin, admin
 });
 
 // ==========================================
-// SPOTIFY: cada licencia conecta SU PROPIA cuenta por OAuth (Authorization
-// Code Flow) para que !play en el chat le agregue canciones a SU cola —
-// ver spotify.js para las restricciones reales (Premium + dispositivo
-// activo) y tenant.js (processPlayCommand/requestSpotifySong) para el
-// comando en sí.
+// MÚSICA: audio de la canción que suena en la cola de !play (ver
+// lib/tenant/music.js y youtubeMusic.js). El <audio> del panel o del overlay
+// pide esta URL; el servidor trae el audio de YouTube y lo reenvía, porque
+// las URLs de googlevideo solo sirven desde la IP que las pidió.
 // ==========================================
-
-// Todo lo que hace falta saber del acceso de una licencia a Spotify (ver
-// spotify.evaluateAccess): su app propia, quiénes tienen hoy cupo en la app
-// de la plataforma y el veredicto. Lo comparten conectar, estado y guardar
-// app, así los tres deciden igual.
-async function spotifyAccessFor(license) {
-    const [ownApp, slotHolders] = await Promise.all([
-        db.getSpotifyApp(license.id),
-        db.getSharedSpotifySlotHolders(spotify.SHARED_SLOTS_TOTAL),
-    ]);
-    const access = spotify.evaluateAccess({ license, hasOwnApp: !!ownApp, sharedSlotHolderIds: slotHolders });
-    return { ownApp, slotHolders, access };
-}
-
-// Mensaje para quien no tiene derecho a Spotify (lo usan las rutas que lo
-// rechazan): distingue al Mensual, que sí puede comprar el complemento.
-function spotifyNotEntitledMessage(access) {
-    return access.addonRequired
-        ? 'Tu plan Mensual no incluye Spotify: activa el complemento de pago único.'
-        : 'Spotify está incluido en los planes Anual y Lifetime.';
-}
-
-// Devuelve la URL de Spotify a la que el panel redirige (window.location.href
-// del lado del cliente) — el `state` lleva la licencia firmada porque el
-// callback de más abajo no tiene el header Authorization disponible (es
-// Spotify quien redirige al navegador, no un fetch nuestro). Conecta con la
-// app propia de la licencia si la tiene, o con la de la plataforma si le
-// toca cupo.
-app.get('/api/spotify/connect', auth.requireAuth, generalLimiter, async (req, res) => {
+// El permiso va en la propia URL (un <audio> no manda cabeceras): un pase
+// firmado para ESE video, que reparte el tenant con lo que suena (ver
+// auth.signMusicStreamToken). Range se reenvía tal cual para poder adelantar.
+app.get('/api/music/stream/:token', musicStreamLimiter, async (req, res) => {
+    let grant;
     try {
-        // El panel ya no ofrece el botón a quien no puede (ver /status), esto
-        // cubre a quien llame a la ruta directo.
-        const { ownApp, access } = await spotifyAccessFor(req.license);
-        if (!access.entitled) {
-            return res.status(403).json({ success: false, error: spotifyNotEntitledMessage(access) });
-        }
-        if (access.needsOwnApp) {
-            return res.status(409).json({ success: false, error: 'Primero crea tu propia app de Spotify y guarda sus credenciales.' });
-        }
-        const state = auth.signSpotifyState(req.license.id);
-        res.json({ success: true, authUrl: spotify.getAuthUrl(state, ownApp) });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-// Spotify redirige ACÁ (no al frontend) después de que el streamer autoriza
-// o rechaza — de un solo uso, sin sesión propia: todo lo que necesitamos
-// (a qué licencia pertenece) viene firmado en `state`.
-app.get('/api/spotify/callback', generalLimiter, async (req, res) => {
-    const { code, state, error } = req.query;
-    if (error || !code || !state) {
-        return res.redirect(`${FRONTEND_URL}/?spotify=error`);
-    }
-    let licenseId;
-    try {
-        licenseId = auth.verifySpotifyState(state);
+        grant = auth.verifyMusicStreamToken(req.params.token);
     } catch {
-        return res.redirect(`${FRONTEND_URL}/?spotify=error`);
+        return res.status(403).end();
     }
-    // Fuera del try para que el catch de abajo sepa con cuál app fue.
-    let ownApp = null;
+    const range = typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/.test(req.headers.range) ? req.headers.range : undefined;
+    let opened;
     try {
-        // El código de autorización solo se canjea con la app que lo emitió:
-        // la propia de esta licencia si la tiene, la de la plataforma si no.
-        ownApp = await db.getSpotifyApp(licenseId);
-        const tokens = await spotify.exchangeCodeForTokens(code, ownApp);
-        const me = await spotify.getMe(tokens.access_token);
-        await db.upsertSpotifyAccount(licenseId, {
-            accessToken: tokens.access_token,
-            refreshToken: tokens.refresh_token,
-            expiresAt: Date.now() + tokens.expires_in * 1000,
-            spotifyUserId: me.id,
-            displayName: me.display_name || me.id,
-        });
-        res.redirect(`${FRONTEND_URL}/?spotify=connected`);
+        opened = await youtubeMusic.openAudioStream(grant.videoId, range);
     } catch (err) {
-        // Mismo identificador que el resto de los logs ("alias/8 primeros del
-        // id"); sin él, todos los intentos fallidos se veían idénticos y no
-        // había forma de saber a qué streamer atender.
-        const who = tenants.get(licenseId)?.logId || String(licenseId).slice(0, 8);
-        if (err instanceof spotify.SpotifyUserNotRegisteredError && ownApp) {
-            // En su PROPIA app no hay a quién pedirle nada: le falta agregar su
-            // correo en User Management de esa app (paso de la guía del panel).
-            console.warn(`[${who}] [Spotify] Conexión rechazada: la cuenta de Spotify no está en la lista de usuarios de SU PROPIA app (modo Development). Le falta agregar su correo en User Management de esa app.`);
-            return res.redirect(`${FRONTEND_URL}/?spotify=not_registered_own`);
-        }
-        if (err instanceof spotify.SpotifyUserNotRegisteredError) {
-            // Reintentar no sirve de nada: mientras la app de Spotify esté en
-            // modo Development (ver spotify.js), esa cuenta tiene que cargarse
-            // a mano en el dashboard — y para eso hace falta su correo de
-            // Spotify, que a nosotros no nos llega (ni /me responde).
-            console.warn(`[${who}] [Spotify] Conexión rechazada: la cuenta de Spotify de este streamer no está en la lista de usuarios de la app (modo Development). Pídele el correo de su cuenta de Spotify y agrégala en developer.spotify.com/dashboard > tu app > Settings > User Management.`);
-            return res.redirect(`${FRONTEND_URL}/?spotify=not_registered`);
-        }
-        console.error(`[${who}] [Spotify] Error en el callback de OAuth:`, err.message);
-        res.redirect(`${FRONTEND_URL}/?spotify=error`);
+        const who = tenants.get(grant.licenseId)?.logId || String(grant.licenseId).slice(0, 8);
+        console.error(`[${who}] [MÚSICA] No se pudo servir el audio de ${grant.videoId}:`, err.message);
+        return res.status(502).end();
     }
-});
-
-// Lo que el panel necesita para decidir qué mostrar (ver Spotify.jsx):
-// `access` (derecho, con qué app conecta, si le toca crear la suya o comprar
-// el complemento), los cupos de la app de la plataforma, su app propia (solo
-// el Client ID: el secreto nunca vuelve al navegador), el Redirect URI que
-// tiene que registrar en su app y el precio del complemento.
-app.get('/api/spotify/status', auth.requireAuth, generalLimiter, async (req, res) => {
-    const { ownApp, slotHolders, access } = await spotifyAccessFor(req.license);
-    // Sin con qué conectar (plan sin derecho, o sin app propia ni cupo) nunca
-    // figura como "conectada", aunque haya quedado una cuenta guardada de
-    // antes: el comando del chat tampoco la usa (ver getAllowedSpotifyAccount
-    // en tenant/spotify.js).
-    const canConnect = access.entitled && access.source !== null;
-    const account = canConnect ? await db.getSpotifyAccount(req.license.id) : null;
-    res.json({
-        success: true,
-        allowed: canConnect,
-        access,
-        sharedSlots: { total: spotify.SHARED_SLOTS_TOTAL, used: slotHolders.length },
-        ownApp: ownApp ? { clientId: ownApp.clientId } : null,
-        redirectUri: spotify.REDIRECT_URI,
-        addonPriceCents: pricing.getSpotifyAddonPriceCents(),
-        connected: !!account,
-        displayName: account?.display_name || null,
-        // Cuándo autorizó: Spotify caduca la conexión a los 6 meses de esta
-        // fecha (ver SpotifyRefreshTokenExpiredError), el panel avisa antes.
-        connectedAt: account?.connected_at ?? null,
-    });
-});
-
-// Guarda la app de Spotify propia del streamer (client id + secret que pegó
-// del dashboard). Antes de guardar se comprueba con Spotify que el par sea
-// real, para que se entere ahora y no después de un OAuth que falla. El
-// secreto se cifra en la DB y nunca se devuelve ni se loguea. Guardarla borra
-// la cuenta conectada (sus tokens eran de otra app): hay que volver a
-// conectar.
-app.post('/api/spotify/app', auth.requireAuth, spotifyAppLimiter, async (req, res) => {
-    const { access } = await spotifyAccessFor(req.license);
-    if (!access.entitled) {
-        return res.status(403).json({ success: false, error: spotifyNotEntitledMessage(access) });
+    const { response, mimeType } = opened;
+    res.status(response.status);
+    res.setHeader('Content-Type', mimeType);
+    for (const header of ['content-length', 'content-range', 'accept-ranges']) {
+        const value = response.headers.get(header);
+        if (value) res.setHeader(header, value);
     }
-    const credentials = spotify.parseAppCredentials(req.body);
-    if (!credentials) {
-        return res.status(400).json({ success: false, error: 'Pega el Client ID y el Client secret tal como aparecen en el dashboard de Spotify.' });
-    }
-    const who = tenants.get(req.license.id)?.logId || String(req.license.id).slice(0, 8);
-    try {
-        await spotify.verifyAppCredentials(credentials);
-    } catch (err) {
-        if (err instanceof spotify.SpotifyInvalidCredentialsError) {
-            return res.status(400).json({ success: false, error: 'Spotify no reconoció ese Client ID y Client secret. Revisa que los copiaste completos y que son de la misma app.' });
-        }
-        console.error(`[${who}] [Spotify] No se pudieron verificar las credenciales de la app propia:`, err.message);
-        return res.status(502).json({ success: false, error: 'No se pudo verificar con Spotify. Intenta de nuevo en un momento.' });
-    }
-    try {
-        await db.upsertSpotifyApp(req.license.id, credentials);
-    } catch (err) {
-        console.error(`[${who}] [Spotify] No se pudo guardar la app propia:`, err.message);
-        return res.status(500).json({ success: false, error: 'No se pudo guardar la app. Intenta de nuevo en un momento.' });
-    }
-    res.json({ success: true });
-});
-
-// Quita la app propia (y la cuenta conectada con ella): la licencia vuelve a
-// depender de su cupo en la app de la plataforma, si lo tiene.
-app.delete('/api/spotify/app', auth.requireAuth, generalLimiter, async (req, res) => {
-    await db.deleteSpotifyApp(req.license.id);
-    res.json({ success: true });
-});
-
-app.post('/api/spotify/disconnect', auth.requireAuth, generalLimiter, async (req, res) => {
-    await db.deleteSpotifyAccount(req.license.id);
-    res.json({ success: true });
+    if (!response.headers.get('accept-ranges')) res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    // Helmet manda Cross-Origin-Resource-Policy: same-origin por defecto, y
+    // con el frontend en otro dominio el navegador no dejaría reproducirlo.
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (!response.body) return res.end();
+    const body = Readable.fromWeb(response.body);
+    // Si el navegador corta (cambió de canción, adelantó), se deja de bajar.
+    res.on('close', () => body.destroy());
+    body.on('error', () => res.destroy());
+    body.pipe(res);
 });
 
 // ==========================================
@@ -1450,16 +1266,17 @@ app.delete('/api/goal/audio', auth.requireAuth, generalLimiter, async (req, res)
 // spotifyAddon; nunca se confía en un precio que mande el cliente.
 // ==========================================
 
-// Validación del cuerpo de compra: devuelve el
-// mensaje de rechazo o null. `spotifyAddon` tiene que ser un booleano; si es
-// true se aplican las reglas de spotify.addonPurchaseError sobre la licencia
-// que paga.
+// Validación del cuerpo de compra: devuelve el mensaje de rechazo o null.
+// El complemento de Spotify ya no se vende: la música de !play (con YouTube)
+// está incluida en todos los planes. Los pagos de complemento que ya estaban
+// en camino se siguen aplicando igual (ver applyApprovedStripePaymentIfNew);
+// lo que se rechaza aquí es abrir un cobro nuevo.
 function purchaseItemsError(license, { planType, diceTier, spotifyAddon }) {
     if (planType !== undefined && !pricing.isValidPlan(planType)) return 'Plan invalido';
     if (diceTier !== undefined && !pricing.isValidAddon(diceTier)) return 'Addon invalido';
     if (spotifyAddon !== undefined && typeof spotifyAddon !== 'boolean') return 'Addon invalido';
-    if (!planType && !diceTier && spotifyAddon !== true) return 'Elige al menos un plan o un addon';
-    if (spotifyAddon === true) return spotify.addonPurchaseError(license, planType);
+    if (spotifyAddon === true) return 'El complemento de Spotify ya no está a la venta: la música con !play ya viene incluida en todos los planes.';
+    if (!planType && !diceTier) return 'Elige al menos un plan o un addon';
     return null;
 }
 
@@ -1468,24 +1285,12 @@ function purchaseItemsError(license, { planType, diceTier, spotifyAddon }) {
 // Membership.jsx la necesita ANTES de que exista una sesion (ver el
 // comentario de "Anonymous purchase flow" en Membership.jsx).
 app.get('/api/pricing', async (req, res) => {
-    // Cupos de Spotify en la app de la plataforma (solo el conteo: la
-    // vitrina avisa cuántos quedan para los primeros Lifetime). Si la
-    // consulta falla los precios se siguen sirviendo, sin ese dato.
-    let spotifySlots = null;
-    try {
-        const holders = await db.getSharedSpotifySlotHolders(spotify.SHARED_SLOTS_TOTAL);
-        spotifySlots = { total: spotify.SHARED_SLOTS_TOTAL, used: holders.length };
-    } catch (err) {
-        console.error('[Pricing] No se pudieron leer los cupos de Spotify:', err.message);
-    }
     res.json({
         success: true,
         prices: pricing.getAllPlanPricesCents(),
-        spotifyAddon: pricing.getSpotifyAddonPriceCents(),
         // Centavos de MXN por dólar (1800 = MX$18): referencia en dólares y
         // conversión de la recarga de créditos.
         usdRate: pricing.getMxnCentsPerUsd(),
-        spotifySlots,
     });
 });
 

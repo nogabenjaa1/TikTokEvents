@@ -185,20 +185,22 @@ test('session tokens carry their type, and a token made for another purpose is n
     const legacy = jwt.sign({ sub: row.id, sid: 'sid-jwt', username: 'alice' }, process.env.JWT_SECRET, { expiresIn: '1h' });
     assert.equal((await auth.checkTokenStatus(legacy)).row.id, row.id);
 
-    const state = auth.signSpotifyState(row.id);
-    await assert.rejects(() => auth.checkTokenStatus(state), /Tipo de token inválido/, 'a Spotify state is not a session');
-    assert.throws(() => auth.verifySession(state), /Tipo de token inválido/);
+    const pass = auth.signMusicStreamToken(row.id, 'vid123');
+    await assert.rejects(() => auth.checkTokenStatus(pass), /Tipo de token inválido/, 'a music stream pass is not a session');
+    assert.throws(() => auth.verifySession(pass), /Tipo de token inválido/);
 });
 
-test('the Spotify state only opens the callback, and only within its own type', () => {
-    const state = auth.signSpotifyState('lic-1');
-    assert.equal(jwt.decode(state).typ, 'spotify_state');
-    assert.equal(auth.verifySpotifyState(state), 'lic-1');
+test('the music stream pass only opens the audio of its own video, and only within its own type', () => {
+    const pass = auth.signMusicStreamToken('lic-1', 'vid123');
+    assert.equal(jwt.decode(pass).typ, 'music_stream');
+    assert.deepEqual(auth.verifyMusicStreamToken(pass), { licenseId: 'lic-1', videoId: 'vid123' });
     const row = makeRow();
-    assert.throws(() => auth.verifySpotifyState(auth.signSession(row, 'sid')), /Tipo de token inválido/, 'a months-long session is not a state');
-    assert.throws(() => auth.verifySpotifyState(jwt.sign({ licenseId: 'lic-1' }, process.env.JWT_SECRET)), /Tipo de token inválido/, 'the old state without a type is not accepted');
-    assert.throws(() => auth.verifySpotifyState(jwt.sign({ typ: 'spotify_state' }, process.env.JWT_SECRET)), /Tipo de token inválido/, 'a state without a license is not accepted');
-    assert.throws(() => auth.verifySpotifyState('basura'));
+    assert.throws(() => auth.verifyMusicStreamToken(auth.signSession(row, 'sid')), /Tipo de token inválido/, 'a months-long session is not a pass');
+    assert.throws(() => auth.verifyMusicStreamToken(jwt.sign({ licenseId: 'lic-1', videoId: 'v' }, process.env.JWT_SECRET)), /Tipo de token inválido/, 'a token without a type is not accepted');
+    assert.throws(() => auth.verifyMusicStreamToken(jwt.sign({ typ: 'music_stream', licenseId: 'lic-1' }, process.env.JWT_SECRET)), /Tipo de token inválido/, 'a pass without a video is not accepted');
+    assert.throws(() => auth.verifyMusicStreamToken(jwt.sign({ typ: 'music_stream', videoId: 'v' }, process.env.JWT_SECRET)), /Tipo de token inválido/, 'a pass without a license is not accepted');
+    assert.throws(() => auth.verifyMusicStreamToken('basura'));
+    assert.throws(() => auth.verifyMusicStreamToken(jwt.sign({ typ: 'music_stream', licenseId: 'x', videoId: 'v' }, process.env.JWT_SECRET, { expiresIn: -10 })), /jwt expired/);
 });
 
 test('tokens with another algorithm, no signature or another secret are rejected', () => {
@@ -207,5 +209,5 @@ test('tokens with another algorithm, no signature or another secret are rejected
     assert.throws(() => auth.verifySession(jwt.sign(payload, 'otro-secreto')), /invalid signature/);
     const none = `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.`;
     assert.throws(() => auth.verifySession(none));
-    assert.throws(() => auth.verifySpotifyState(jwt.sign({ typ: 'spotify_state', licenseId: 'x' }, process.env.JWT_SECRET, { algorithm: 'HS384' })), /invalid algorithm/);
+    assert.throws(() => auth.verifyMusicStreamToken(jwt.sign({ typ: 'music_stream', licenseId: 'x', videoId: 'v' }, process.env.JWT_SECRET, { algorithm: 'HS384' })), /invalid algorithm/);
 });

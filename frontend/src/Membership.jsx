@@ -29,14 +29,6 @@ const formatDate = (ms) => new Date(ms).toLocaleDateString('es-MX', { day: 'nume
 // Con la prueba de 1 día importa la hora del cobro, no solo el día.
 const formatDateTime = (ms) => new Date(ms).toLocaleString('es-MX', { day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' });
 const PLAN_RANK = { month: 1, annual: 2, lifetime: 3 };
-// El complemento de Spotify (pago único, solo para el plan Mensual — Anual y
-// Lifetime ya lo incluyen) se compra por el mismo flujo de tarjeta que un
-// plan, con este id de mentira en `payingPlan`: nunca se manda como planType
-// al backend (ver `buyingAddon` más abajo, va como `spotifyAddon`). El precio
-// real lo manda /api/pricing; este es solo el de respaldo (ver
-// backend/pricing.js).
-const SPOTIFY_ADDON_ID = 'spotify_addon';
-const DEFAULT_SPOTIFY_ADDON_MXN = 180;
 // Tipo de cambio de respaldo (MXN por USD). El real lo edita el admin en el
 // panel de Licencias y llega en /api/pricing (`usdRate`, centavos de MXN por
 // dólar): la referencia en dólares de los planes y la recarga de créditos lo
@@ -187,25 +179,20 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
   // GET /api/pricing) -- null mientras no llego la respuesta, ahi se usa el
   // default como fallback para no dejar la vitrina en blanco un instante.
   const [livePrices, setLivePrices] = useState(null);
-  // Lo demás que trae /api/pricing: el precio vigente del complemento de
-  // Spotify (centavos) y los cupos de la app de Spotify de la plataforma
-  // ({ total, used }) para avisar cuántos quedan a los primeros Lifetime.
-  const [pricingExtras, setPricingExtras] = useState({ spotifyAddon: null, spotifySlots: null, usdRate: null });
+  // Lo demás que trae /api/pricing: el tipo de cambio vigente.
+  const [pricingExtras, setPricingExtras] = useState({ usdRate: null });
   useEffect(() => {
     fetch(`${backendUrl()}/api/pricing`)
       .then(res => res.json())
       .then(data => {
         if (!data.success) return;
         setLivePrices(data.prices);
-        setPricingExtras({ spotifyAddon: data.spotifyAddon ?? null, spotifySlots: data.spotifySlots ?? null, usdRate: data.usdRate ?? null });
+        setPricingExtras({ usdRate: data.usdRate ?? null });
       })
       .catch(() => {}); // sin precios en vivo, se sigue viendo el default
   }, []);
-  const spotifyAddonMxn = pricingExtras.spotifyAddon != null ? pricingExtras.spotifyAddon / 100 : DEFAULT_SPOTIFY_ADDON_MXN;
-  const spotifySlots = pricingExtras.spotifySlots;
   // Centavos de MXN por dólar (1800 = MX$18).
   const usdRate = pricingExtras.usdRate || MXN_PER_USD * 100;
-  const spotifySlotsLeft = spotifySlots ? Math.max(0, spotifySlots.total - spotifySlots.used) : null;
 
   // Ingresar con una clave que ya tienes (admin, prueba gratis guardada de
   // antes, etc.) sin tener que entrar a un panel de juego bloqueado primero
@@ -253,18 +240,7 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
   }, [banner, onSessionUpdate]);
 
   const currentPlanRank = PLAN_RANK[session?.licenseType] ?? -1;
-  // Lo que se está pagando ahora: un plan, o el complemento de Spotify (que
-  // viaja al backend como `spotifyAddon`, nunca como planType).
-  const buyingAddon = payingPlan === SPOTIFY_ADDON_ID;
-  const payingAmountMxn = buyingAddon
-    ? spotifyAddonMxn
-    : (livePrices?.[payingPlan] != null ? livePrices[payingPlan] / 100 : PLANS.find(p => p.id === payingPlan)?.mxn);
-  // Qué incluye Spotify cada licencia, para el resumen y el bloque de
-  // complementos (ver backend/spotify.js, isLicenseAllowed).
-  const spotifyIncluded = !!session && (session.isAdmin || session.licenseType === 'annual' || session.licenseType === 'lifetime');
-  // Solo el plan Mensual (o menor) sin el complemento puede comprarlo; se resalta arriba.
-  const canBuyAddon = !!session && !spotifyIncluded && !session.spotifyAddon && session.licenseType === 'month';
-  const spotifyStatusLabel = spotifyIncluded ? 'Incluido' : session?.spotifyAddon ? 'Complemento activo' : 'No incluido';
+  const payingAmountMxn = livePrices?.[payingPlan] != null ? livePrices[payingPlan] / 100 : PLANS.find(p => p.id === payingPlan)?.mxn;
 
   const readyToPay = !!policyAcceptedAt;
   // Lo que se ahorra el Anual frente a 12 meses del Mensual, con los precios vigentes.
@@ -495,8 +471,8 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
             <p className="text-sm font-black">{DICE_TIER_LABELS[session?.diceTier] || 'Regular'}</p>
           </div>
           <div>
-            <p className="theme-label tkc-label mb-0.5">Spotify</p>
-            <p className="text-sm font-black">{spotifyStatusLabel}</p>
+            <p className="theme-label tkc-label mb-0.5">Música (!play)</p>
+            <p className="text-sm font-black">Incluida</p>
           </div>
           {billingInfo && (
             <div className="basis-full flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--surface-border-color)]">
@@ -580,20 +556,7 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
                     </>
                   );
                 })()}
-                {/* Aviso de Spotify por plan (ver backend/spotify.js, "Quién
-                    puede usarlo"): la app de Spotify de la plataforma solo
-                    admite unos pocos usuarios, así que el resto conecta con
-                    su propia app. El total y los cupos que quedan vienen de
-                    /api/pricing (sin número si un backend anterior no lo manda). */}
-                <p className="tkc-hint mt-3">
-                  {plan.id === 'lifetime' && (
-                    <>Incluye Spotify. {spotifySlots ? `Los ${spotifySlots.total} primeros Lifetime usan` : 'Los primeros Lifetime usan'} la app de Spotify de la plataforma
-                      {spotifySlotsLeft != null && (spotifySlotsLeft > 0 ? ` (quedan ${spotifySlotsLeft} de ${spotifySlots.total})` : ' (cupos agotados)')};
-                      el resto conecta con su propia app de Spotify, con guía paso a paso.</>
-                  )}
-                  {plan.id === 'annual' && <>Incluye Spotify: conectas con tu propia app de Spotify, con guía paso a paso.</>}
-                  {plan.id === 'month' && <>Spotify es opcional: complemento de pago único (MX${spotifyAddonMxn.toLocaleString('es-MX')}).</>}
-                </p>
+                <p className="tkc-hint mt-3">Incluye música con !play para tu chat.</p>
                 <div className="flex-1" />
                 {isCurrent ? (
                   <p className="theme-chip tkc-label text-center mt-3 py-2 rounded-full">Plan actual</p>
@@ -632,21 +595,19 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
             <div className="min-w-0">
               <p className="theme-label tkc-label">{payingTrial ? 'Prueba gratis' : 'Vas a pagar'}</p>
               <p className="text-sm font-black truncate">
-                {buyingAddon
-                  ? `Complemento de Spotify (pago único) · MX$ ${payingAmountMxn?.toLocaleString('es-MX')}`
-                  : payingTrial
-                    ? `Plan ${PLAN_LABELS[payingPlan] || payingPlan} · hoy MX$ 0`
-                    : `Plan ${PLAN_LABELS[payingPlan] || payingPlan} · MX$ ${payingAmountMxn?.toLocaleString('es-MX')} ${payingPlanInfo?.period || ''}`}
+                {payingTrial
+                  ? `Plan ${PLAN_LABELS[payingPlan] || payingPlan} · hoy MX$ 0`
+                  : `Plan ${PLAN_LABELS[payingPlan] || payingPlan} · MX$ ${payingAmountMxn?.toLocaleString('es-MX')} ${payingPlanInfo?.period || ''}`}
               </p>
               {!session && <p className="tkc-hint truncate">Alias: {alias.trim()}</p>}
             </div>
             <button type="button" onClick={() => setPayingPlan(null)} className="theme-btn-secondary theme-btn-sm font-black uppercase tracking-widest flex-shrink-0">
-              {buyingAddon ? 'Volver' : 'Cambiar plan'}
+              Cambiar plan
             </button>
           </div>
 
           {/* Qué se cobra y cuándo, dicho antes de poner la tarjeta. */}
-          {!buyingAddon && (payingTrial || SUBSCRIPTION_PLANS.includes(payingPlan)) && (
+          {(payingTrial || SUBSCRIPTION_PLANS.includes(payingPlan)) && (
             <p className="w-full max-w-3xl theme-notice theme-notice-warning">
               {payingTrial
                 ? `Hoy no se te cobra nada. El ${formatDateTime(Date.now() + TRIAL_DAYS * DAY_MS)} se cobrarán MX$${payingAmountMxn?.toLocaleString('es-MX')} ${payingPlanInfo?.after} a tu tarjeta, salvo que canceles antes desde Membresía.`
@@ -679,8 +640,8 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
                   política de reembolsos
                 </button>
                 {' '}(todas las ventas son finales, servicio digital de acceso inmediato)
-                {!buyingAddon && SUBSCRIPTION_PLANS.includes(payingPlan) && ' y que el plan se renueve solo hasta que lo cancele'}
-                {!buyingAddon && payingPlan === 'lifetime' && payingTrial && ' y el cobro único al terminar la prueba si no la cancelo antes'}.
+                {SUBSCRIPTION_PLANS.includes(payingPlan) && ' y que el plan se renueve solo hasta que lo cancele'}
+                {payingPlan === 'lifetime' && payingTrial && ' y el cobro único al terminar la prueba si no la cancelo antes'}.
               </span>
             </label>
             {policyError && <p className="text-xs font-bold text-red-500 mt-1">{policyError}</p>}
@@ -688,8 +649,7 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
 
           {readyToPay ? (
             <StripePaymentForm
-              planType={buyingAddon ? undefined : payingPlan}
-              spotifyAddon={buyingAddon}
+              planType={payingPlan}
               policyAcceptedAt={policyAcceptedAt}
               trial={payingTrial}
               guestAlias={session ? undefined : alias.trim()}
@@ -703,38 +663,6 @@ export default function Membership({ session, onSessionUpdate, onNavigate }) {
             </button>
           )}
         </>
-      )}
-
-      {/* Complemento de Spotify: pago único para quien está en el plan
-          Mensual (Anual y Lifetime ya lo incluyen, ver backend/spotify.js).
-          Se paga por el mismo formulario de tarjeta que un plan. Sin sesión
-          no hay a qué licencia sumarlo todavía: solo informa. */}
-      {!payingPlan && !creditsPaying && (
-        <section className="w-full max-w-3xl" aria-labelledby="addons-title">
-          <h2 id="addons-title" className="tkc-label theme-label mb-2">Complementos</h2>
-          <div className={`theme-surface p-4 flex items-center justify-between flex-wrap gap-3 ${canBuyAddon ? 'ring-2 ring-[var(--accent)]' : ''}`}>
-            <div className="min-w-0 flex-1 basis-64">
-              <p className="tkc-label">Spotify · pago único</p>
-              <p className="text-2xl font-black tabular-nums mt-0.5">MX${spotifyAddonMxn.toLocaleString('es-MX')}</p>
-              <p className="tkc-hint mt-1">
-                Pedidos de canciones con <code className="theme-chip px-1 py-0.5 rounded">!play</code>. Se paga una sola vez y queda en tu licencia:
-                conectas con tu propia app de Spotify (te guiamos paso a paso) y necesitas Spotify Premium. Ya viene incluido en los planes Anual y Lifetime.
-              </p>
-            </div>
-            {spotifyIncluded ? (
-              <p className="theme-chip tkc-label text-center px-3 py-2 rounded-full">Incluido en tu plan</p>
-            ) : session?.spotifyAddon ? (
-              <p className="theme-chip tkc-label text-center px-3 py-2 rounded-full">Activo</p>
-            ) : canBuyAddon ? (
-              <button type="button" onClick={() => handleBuy(SPOTIFY_ADDON_ID)}
-                className="theme-btn-primary theme-btn-sm font-black uppercase tracking-widest">
-                Comprar complemento
-              </button>
-            ) : (
-              <p className="tkc-hint max-w-[14rem]">Disponible con el plan Mensual (Anual y Lifetime lo incluyen).</p>
-            )}
-          </div>
-        </section>
       )}
 
       {/* Créditos: recarga de pago único con monto libre en dólares. Solo con

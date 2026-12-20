@@ -393,22 +393,37 @@ test('se cambia de IP ante verificación, bloqueo por país o falla de red, no p
     assert.ok(!isNetworkError('Video unavailable'));
 });
 
-test('yt-dlp: se elige el audio liviano, sin DRC, y se usan sus cabeceras', () => {
-    const { pickYtDlpFormat, entryFromYtDlpFormat } = require('./youtubeMusic')._internal;
-    const f = (format_id, ext, abr, extra = {}) => ({ format_id, ext, abr, url: `https://gv/${format_id}?clen=1000`, vcodec: 'none', acodec: ext === 'webm' ? 'opus' : 'mp4a.40.2', protocol: 'https', ...extra });
-    const info = { formats: [
-        f('251', 'webm', 130), f('250', 'webm', 66), f('250-drc', 'webm', 66), f('249', 'webm', 48), f('140', 'm4a', 129),
-        { format_id: '18', ext: 'mp4', url: 'https://gv/18', vcodec: 'avc1', acodec: 'mp4a', protocol: 'https' },
-        f('233', 'mp4', 0, { protocol: 'm3u8_native' }),
-    ] };
-    const picked = pickYtDlpFormat(info);
-    assert.equal(picked.format_id, '250');
-    const entry = entryFromYtDlpFormat({ ...picked, http_headers: { 'User-Agent': 'UA-X', Accept: '*/*' } });
-    assert.deepEqual(entry.headers, { 'user-agent': 'UA-X', accept: '*/*' });
-    assert.equal(entry.contentLength, 1000);
-    assert.equal(entry.mimeType, 'audio/webm');
-    assert.equal(entry.client, 'yt-dlp 250');
-    assert.equal(pickYtDlpFormat({ formats: [] }), null);
+test('yt-dlp: el selector pide el audio liviano que llegue a la tasa, sin DRC, con respaldo', () => {
+    const { ytDlpFormatSelector } = require('./youtubeMusic')._internal;
+    const selector = ytDlpFormatSelector(64);
+    const options = selector.split('/');
+    assert.equal(options[0], 'wa[ext=webm][abr>=64][vcodec=none][format_id!*=drc]');
+    assert.equal(options[1], 'wa[ext=m4a][abr>=64][vcodec=none][format_id!*=drc]');
+    assert.equal(options[options.length - 1], 'ba');
+});
+
+test('una canción que yt-dlp bajó a disco se sirve desde el archivo, con rangos', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const yt = require('./youtubeMusic');
+    const { rememberAudioUrl, AUDIO_DIR } = yt._internal;
+    fs.mkdirSync(AUDIO_DIR, { recursive: true });
+    const file = path.join(AUDIO_DIR, 'filetest-1.webm');
+    const bytes = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+    fs.writeFileSync(file, bytes);
+    rememberAudioUrl('filetest', { file, client: 'yt-dlp', mimeType: 'audio/webm', contentLength: 1000 });
+
+    const read = async (opened) => { const parts = []; for await (const c of opened.body) parts.push(c); return Buffer.concat(parts); };
+    const partial = await yt.openAudioStream('filetest', 'bytes=100-199');
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers['content-range'], 'bytes 100-199/1000');
+    assert.equal(partial.headers['content-length'], '100');
+    assert.deepEqual(await read(partial), bytes.subarray(100, 200));
+    const whole = await yt.openAudioStream('filetest');
+    assert.equal(whole.status, 200);
+    assert.equal((await read(whole)).length, 1000);
+    assert.equal((await yt.openAudioStream('filetest', 'bytes=2000-')).status, 416);
+    fs.rmSync(file, { force: true });
 });
 
 test('sin MUSIC_YOUTUBE_PROXY se usan las proxies de YouTube del Downloader', () => {

@@ -1,3 +1,0 @@
-rapidocr==3.10.1
-onnxruntime>=1.20,<2
-mss>=10,<11

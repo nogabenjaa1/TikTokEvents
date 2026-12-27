@@ -19,7 +19,6 @@ export const NAV_AREAS = [
   { id: 'timers', label: 'Metas y tiempo', shortLabel: 'Metas', icon: 'timer', group: 'Directo' },
   { id: 'overlays', label: 'Overlays de OBS', shortLabel: 'Overlays', icon: 'overlay', group: 'Directo', mode: 'overlay' },
   { id: 'downloader', label: 'Descargas', icon: 'downloader', group: 'Herramientas', mode: 'downloader' },
-  { id: 'radar', label: 'Radar de huevos', icon: 'radar', group: 'Herramientas', mode: 'radar' },
   { id: 'membership', label: 'Mi plan', icon: 'membership', group: 'Cuenta', mode: 'membership' },
   { id: 'theme', label: 'Tema', icon: 'theme', group: 'Cuenta', mode: 'theme' },
   { id: 'licenses', label: 'Licencias', icon: 'licenses', group: 'Administración', mode: 'licenses', admin: true },
@@ -99,7 +98,6 @@ export const SECTION_PATHS = {
   events: 'tiktokevents',
   color: 'colordice',
   downloader: 'downloader',
-  radar: 'radar',
   theme: 'theme',
   membership: 'membership',
   licenses: 'licenses',
@@ -163,7 +161,6 @@ const SECTION_DESCRIPTIONS = {
   events: 'Juegos y eventos para tu TikTok LIVE: Rey del Trono, Zubastinis, Eliminación, Ruleta, Versus, Extensible, Objetivo, alertas y TTS.',
   color: 'ColorDice: dados de colores para dinámicas en vivo, gratis y con overlay para OBS.',
   downloader: 'Descarga videos de TikTok sin marca de agua y de otros sitios, desde tu panel de BenjaApis.',
-  radar: 'Radar de huevos de Steal an Egg (Roba un Huevo) en Roblox: los más valiosos en tiempo real y un botón para entrar a su servidor.',
   theme: 'Elige el color de acento y la apariencia de tu panel de BenjaApis.',
   membership: 'Planes de BenjaApis para streamers de TikTok LIVE: prueba gratis, mensual, anual y de por vida.',
   legal: 'Aviso legal de BenjaApis: quién ofrece el servicio y en qué condiciones.',
@@ -187,10 +184,10 @@ export function sectionTitle(sidebarMode, eventsTab) {
 
 // Únicas secciones de acceso libre, sin licencia (Color Says, y "Tema" que es
 
-// Únicas secciones de acceso libre, sin licencia (Color Says, el Radar, y "Tema"
-// que es puramente cosmético/local). Todo lo demás requiere sesión — sin ella se
+// Únicas secciones de acceso libre, sin licencia (Color Says, y "Tema" que es
+// puramente cosmético/local). Todo lo demás requiere sesión — sin ella se
 // muestra el login embebido con la opción de prueba gratis en su lugar.
-export const FREE_MODES = ['overlay', 'color', 'radar', 'theme', 'legal', 'privacy', 'cookies', 'notfound'];
+export const FREE_MODES = ['overlay', 'color', 'theme', 'legal', 'privacy', 'cookies', 'notfound'];
 
 // Pestañas de TikTokEvents que tienen representación en el overlay de OBS
 // (TTS no la tiene: lee el chat en el navegador del streamer, sin overlay).

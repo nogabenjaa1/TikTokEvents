@@ -325,7 +325,7 @@ La navegación va por **áreas** según lo que hace el streamer, no por módulo 
   - **Alertas y chat**: Alertas · TTS · Chat · Música.
   - **Metas y tiempo**: Extensible · Objetivo.
   - **Overlays de OBS**.
-- **Herramientas**: Descargas.
+- **Herramientas**: Descargas · Radar de huevos (pública, `/radar`).
 - **Cuenta**: Mi plan · Tema.
 - **Administración** (solo admin): Licencias · Sistema.
 

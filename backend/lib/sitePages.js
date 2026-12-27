@@ -3,7 +3,7 @@
 // para tres cosas: devolver un 404 de verdad (con la página personalizada)
 // cuando la ruta no existe, armar el sitemap y aceptar solo estas rutas en la
 // analítica. site-pages.test.js comprueba que coincidan con navigation.js.
-const SECTION_PATHS = ['dashboard', 'overlays', 'tiktokevents', 'colordice', 'downloader', 'theme', 'membership', 'licenses', 'system', 'aviso-legal', 'privacidad', 'cookies'];
+const SECTION_PATHS = ['dashboard', 'overlays', 'tiktokevents', 'colordice', 'downloader', 'radar', 'theme', 'membership', 'licenses', 'system', 'aviso-legal', 'privacidad', 'cookies'];
 const EVENT_TAB_PATHS = ['kingthrone', 'zubastinis', 'elimination', 'roulette', 'versus', 'extensible', 'objetivo', 'spotify', 'alerts', 'tts', 'chat'];
 
 // Lo que se ofrece a los buscadores (lo público; el resto pide sesión o es
@@ -13,6 +13,7 @@ const SITEMAP_PAGES = [
     { path: '/membership', priority: '0.9' },
     { path: '/colordice', priority: '0.8' },
     { path: '/tiktokevents', priority: '0.8' },
+    { path: '/radar', priority: '0.8' },
     { path: '/overlays', priority: '0.6' },
     { path: '/downloader', priority: '0.5' },
     { path: '/aviso-legal', priority: '0.2' },

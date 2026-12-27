@@ -88,6 +88,8 @@ const { canCreateAlert, limitMessage, quotaInfo } = require('./lib/alertQuota');
 const { helmetDirectives } = require('./lib/csp');
 const { createHealthChecker } = require('./lib/healthCheck');
 const { registerSystemRoutes } = require('./routes/system');
+const { registerRadarRoutes } = require('./routes/radar');
+const { Radar, parsePlaceIds, parseFreeMax } = require('./lib/radar');
 const { computeAdminStats } = require('./lib/adminStats');
 const { mergeGiftCatalogs } = require('./lib/giftCatalog');
 const { isKnownPage } = require('./lib/sitePages');
@@ -2491,6 +2493,12 @@ const healthChecker = createHealthChecker({ ping: () => db.ping() });
 registerSystemRoutes(app, {
     auth, db, storage, io, tenants, errorReporter, healthChecker, getStripeClient,
     applyPaymentWithRetry, applyApprovedStripePaymentIfNew, applyCreditTopupIfNew, audit, bootId: BOOT_ID, downloader,
+});
+
+registerRadarRoutes(app, {
+    auth,
+    radar: new Radar({ placeIds: parsePlaceIds(process.env.RADAR_PLACE_IDS), freeMax: parseFreeMax(process.env.RADAR_FREE_MAX) }),
+    publicUrl: (process.env.BACKEND_URL || '').replace(/\/+$/, ''),
 });
 
 // ==========================================

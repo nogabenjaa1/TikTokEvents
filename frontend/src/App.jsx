@@ -46,6 +46,7 @@ import { readStorage, writeStorage } from './safeStorage';
 // licencias, etc. hasta que se abren.
 const ColorSays = lazyPanel(() => import('./Colorsays'));
 const Downloader = lazyPanel(() => import('./Downloader'));
+const Radar = lazyPanel(() => import('./Radar'));
 const LicenseManager = lazyPanel(() => import('./LicenseManager'));
 const AdminSystem = lazyPanel(() => import('./AdminSystem'));
 const Membership = lazyPanel(() => import('./Membership'));
@@ -1171,6 +1172,8 @@ export default function App() {
             <Downloader />
           )
         )}
+        {/* Pública: el backend decide qué ve quien no tiene licencia. */}
+        {sidebarMode === 'radar' && <Radar session={session} onEnter={() => goToEventTab('king')} onGoMembership={() => setSidebarMode('membership')} />}
         {sidebarMode === 'theme' && <ThemeSwitcher />}
         {/* A diferencia de king/zub/elim/tts, Membership NO pide sesión para
             verse: los planes y precios son públicos, y recién pide un alias

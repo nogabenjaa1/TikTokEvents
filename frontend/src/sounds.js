@@ -70,3 +70,10 @@ export function setSoundSink(sinkId) {
     if (typeof audioCtx.setSinkId === 'function') audioCtx.setSinkId(sinkId || '').catch(() => {});
   } catch { /* sin audio disponible */ }
 }
+
+// Radar de huevos: apareció uno que coincide con los filtros. Dos toques
+// cortos de sonar.
+export function playRadarPing() {
+  tone(880, 880, 0.14, { type: 'sine', gain: 0.28 });
+  tone(1318.5, 1318.5, 0.26, { type: 'sine', gain: 0.28, delay: 0.13 });
+}

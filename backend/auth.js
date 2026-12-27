@@ -184,6 +184,28 @@ async function resolveFromOverlayToken(token) {
     return row;
 }
 
+// ── Token del explorador del Radar ─────────────────────────
+// Va dentro del explorador que descarga cada licencia (ver routes/radar.js) y
+// solo sirve para reportar huevos. Se deriva de la clave actual: regenerarla lo
+// invalida.
+const RADAR_TOKEN_RE = /^rdr\.([\w-]{1,64})\.([A-Za-z0-9_-]{32})$/;
+
+function radarTokenFor(row) {
+    const mac = crypto.createHmac('sha256', KEY_HASH_SECRET).update(`radar:${row.id}:${row.key_hash}`).digest('base64url').slice(0, 32);
+    return `rdr.${row.id}.${mac}`;
+}
+
+async function resolveFromRadarToken(token) {
+    const match = RADAR_TOKEN_RE.exec(String(token || ''));
+    if (!match) return null;
+    const row = await db.findCoreById(match[1]);
+    if (!isLicenseValid(row)) return null;
+    const expected = Buffer.from(radarTokenFor(row));
+    const given = Buffer.from(token);
+    if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return null;
+    return row;
+}
+
 // ── Middleware HTTP (Express) ──────────────────────────────
 async function requireAuth(req, res, next) {
     const header = req.headers.authorization || '';
@@ -265,5 +287,6 @@ module.exports = {
     hashKey, keyPrefix, computeExpiresAt, isLicenseValid, sanitizeAlias, generateLabeledKey,
     generateSessionId, signSession, verifySession, signSpotifyState, verifySpotifyState, signMusicStreamToken, verifyMusicStreamToken, checkTokenStatus, resolveFromToken, resolveFromRawKey,
     overlayTokenFor, resolveFromOverlayToken, OVERLAY_TOKEN_PREFIX,
+    radarTokenFor, resolveFromRadarToken,
     requireAuth, requireAdmin, socketAuthMiddleware,
 };
